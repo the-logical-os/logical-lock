@@ -62,11 +62,14 @@ Compact indicator showing the active `xkb` keyboard layout, Caps Lock state, and
 
 `logical-lock` reads live settings and Material You colors from the shared `logical-*` config and integrates with **`logical-settings`** under **Lockscreen**:
 
-- **Clock layout:** `Stacked Bold`, `Compact Side`, `Tall Condensed`
+- **Clock layout:** `Expressive Dial` (default), `Stacked Bold`, `Compact Side`, `Tall Condensed`
 - **Clock font:** Family picker, size, weight, and variable font axes
 - **Clock color role:** `primary`, `on_surface`, `secondary`, `tertiary`
+- **Background:** Subtle wallpaper blur and light legibility scrim (not a heavy dark veil)
 - **Animation preset:** `Expressive`, `Balanced`, `Minimal` + speed multiplier, bounciness toggle, and GPU blur toggle
-- **Password style:** Expressive morphing shapes or simple dots
+- **Password style:** Expressive morphing shapes or simple dots, with hover/click pointer support
+- **Redacted notifications:** App icon, name, relative time and count grouped by app (max 3, `+N more`); message text is never shown
+- **Power actions:** Sleep, reboot and power off buttons in the bottom dock
 
 ## Building
 
@@ -77,26 +80,33 @@ cmake --build build -j$(nproc)
 
 ### Dependencies
 
-- `wayland-client`, `wayland-egl`, `wayland-protocols`
+- `wayland-client`, `wayland-cursor`, `wayland-egl`, `wayland-protocols`
 - `egl`, `glesv2` (OpenGL ES 3.0)
-- `cairo`, `xkbcommon`
+- `cairo`, `pangocairo`, `gdk-pixbuf-2.0`, `librsvg-2.0`, `xkbcommon`
 - `pam` (`libpam`)
 
 ## Configuration file
 
 `~/.config/logical/lock.json` (edited by the **Lockscreen** page in `logical-settings`, manifest
 `data/40-logical-lock.json` → `/etc/logical-settings.d/`). Read at lock time. Colors come from
-`~/.config/logical/colors.json` (falls back to `~/.local/state/logical/…` and the quickshell paths); the
+`~/.config/logical/colors.json` (prefers the freshest of `~/.local/state/logical/colors.json` and the quickshell paths); the
 wallpaper from `wallpaper.json` (`wallpaperPath`) unless `"wallpaper"` is set in `lock.json`.
+Redacted notifications are read-only from the `logical-notifications` history JSON
+(`~/.cache/quickshell/notifications/notifications.json`, override via `notifications.stateFile`);
+`org.freedesktop.Notifications` on D-Bus is never touched.
 
 ```json
 {
-  "clock": {"style": "stacked|side|tall", "font": "Google Sans Flex", "size": 1.0,
-            "weight": 0, "width": 0, "round": 100, "variableAxes": true,
+  "clock": {"style": "expressive_dial|stacked|side|tall", "font": "Google Sans Flex", "size": 1.0,
+            "weight": 0, "width": 0, "round": 0, "variableAxes": true,
             "hour24": true, "color": "primary|on_surface|secondary|tertiary"},
+  "background": {"blur": 0.10, "scrim": 0.16},
   "animation": {"preset": "expressive|balanced|minimal", "speed": 1.0, "bouncy": true, "blur": true},
   "input": {"morph": true, "idleTimeout": 12},
-  "status": {"show": true}
+  "status": {"show": true},
+  "notifications": {"show": true, "maxCount": 3, "maxAgeSec": 1800, "stateFile": ""},
+  "power": {"show": true},
+  "wallpaper": ""
 }
 ```
 
@@ -104,7 +114,8 @@ wallpaper from `wallpaper.json` (`wallpaperPath`) unless `"wallpaper"` is set in
 
 ```bash
 sudo dnf install pam-devel wayland-protocols-devel mesa-libEGL-devel mesa-libGLES-devel \
-     wayland-devel libxkbcommon-devel cairo-devel pango-devel gdk-pixbuf2-devel
+     wayland-devel libxkbcommon-devel cairo-devel pango-devel gdk-pixbuf2-devel \
+     librsvg2-devel
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ctest --test-dir build --output-on-failure
 ```

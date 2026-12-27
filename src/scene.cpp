@@ -19,6 +19,25 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
   // Shake: deliberately under-damped (a visible horizontal wobble).
   shake_.k = 900.f;
   shake_.c = 2.f * (m.spatialOvershoot ? 0.16f : 0.5f) * std::sqrt(900.f);
+  for (auto &b : buttons_) {
+    b.hover.configure(motion::effectsFast, false, m);
+    b.press.configure(motion::spatialFast, false, m);
+  }
+}
+
+void Scene::setHover(DockButton b, bool on) {
+  buttons_[int(b)].hover.target = on ? 1.f : 0.f;
+}
+
+void Scene::setPressed(DockButton b, bool on) {
+  buttons_[int(b)].press.target = on ? 1.f : 0.f;
+}
+
+void Scene::resetPointers() {
+  for (auto &b : buttons_) {
+    b.hover.target = 0.f;
+    b.press.target = 0.f;
+  }
 }
 
 void Scene::start(double now) {
@@ -188,6 +207,10 @@ void Scene::stepAll(float dt) {
   flash_.step(dt);
   glow_.step(dt);
   unlockT_.step(dt);
+  for (auto &b : buttons_) {
+    b.hover.step(dt);
+    b.press.step(dt);
+  }
   for (auto &s : slots_) {
     s.pop.step(dt);
     s.morph.step(dt);
@@ -255,6 +278,9 @@ bool Scene::active() const {
   for (auto *s : sp)
     if (!s->settled())
       return true;
+  for (auto &b : buttons_)
+    if (!b.hover.settled() || !b.press.settled())
+      return true;
   for (auto &s : slots_) {
     if (s.dieAt >= 0 || s.dying)
       return true;
@@ -283,13 +309,13 @@ double Scene::nextDeadline() const {
 float Scene::blurAmount() const {
   float un = std::clamp(unlockT_.x, 0.f, 1.f);
   if (!profile_.animateBlur)
-    return un > 0.5f ? 0.f : 1.f;
-  return std::clamp(lockT_.x, 0.f, 1.f) * (1.f - un);
+    return un > 0.5f ? 0.f : cfg_.backgroundBlur;
+  return cfg_.backgroundBlur * std::clamp(lockT_.x, 0.f, 1.f) * (1.f - un);
 }
 float Scene::scrimAlpha() const {
   float un = std::clamp(unlockT_.x, 0.f, 1.f);
   float t = profile_.animateBlur ? std::clamp(lockT_.x, 0.f, 1.f) : 1.f;
-  return 0.34f * t * (1.f - un);
+  return cfg_.backgroundScrim * t * (1.f - un);
 }
 float Scene::zoom() const { return 1.f + 0.04f * std::clamp(unlockT_.x, 0.f, 1.f); }
 float Scene::clockAlpha() const {

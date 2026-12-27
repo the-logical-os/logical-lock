@@ -2,10 +2,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <unistd.h>
 
 #include "config.h"
 #include "json.h"
+#include "layout.h"
+#include "notifications.h"
 #include "scene.h"
 #include "shapes.h"
 #include "spring.h"
@@ -78,7 +82,9 @@ int main() {
   CHECK(sc.active());
   runFor(sc, t, 3.0);
   CHECK(!sc.active()); // idle: fully settled, no frames requested
-  CHECK(sc.blurAmount() > 0.99f && sc.clockAlpha() > 0.99f);
+  CHECK(std::fabs(sc.blurAmount() - cfg.backgroundBlur) < 0.01f &&
+        std::fabs(sc.scrimAlpha() - cfg.backgroundScrim) < 0.01f &&
+        sc.clockAlpha() > 0.99f);
 
   sc.wake(t);
   sc.typed(t);
@@ -115,6 +121,51 @@ int main() {
   s2.typed(t2);
   runFor(s2, t2, cfg.idleTimeoutSec + 2);
   CHECK(s2.consumeCollapsed() && s2.pillOpen() < 0.05f);
+
+  // Redacted notification grouping: bodies/summaries never reach the lockscreen.
+  constexpr int64_t kNow = 2000000000LL;
+  CHECK(relativeAgeLabel(kNow, kNow) == "Now");
+  CHECK(relativeAgeLabel(kNow - 120000, kNow) == "2m");
+  CHECK(relativeAgeLabel(kNow - 7200000, kNow) == "2h");
+  {
+    // Use a unique temporary file so the test never touches the live daemon state.
+    std::string dir = (std::filesystem::temp_directory_path() /
+                       ("llock-notif-test-" + std::to_string(getpid())))
+                          .string();
+    std::filesystem::create_directories(dir);
+    std::string path = dir + "/notifications.json";
+    {
+      std::ofstream f(path);
+      f << R"([{"appName":"Telegram Desktop","appIcon":"telegram","time":1000000.0,
+                  "summary":"SECRET SUMMARY","body":"SECRET BODY"},
+                 {"appName":"Telegram Desktop","appIcon":"telegram","time":1005000.0,
+                  "summary":"ANOTHER SECRET","body":"MORE SECRET"},
+                 {"appName":"Firefox","appIcon":"firefox","time":900000.0,
+                  "summary":"PRIVATE","body":"PRIVATE BODY"},
+                 {"appName":"Old App","appIcon":"old","time":100000.0,
+                  "summary":"OLD","body":"OLD BODY"}])";
+    }
+    auto groups = loadNotificationGroups(path, 1000000, 180);
+    CHECK(groups.size() == 2);
+    CHECK(groups[0].app == "Telegram Desktop" && groups[0].count == 2);
+    CHECK(groups[1].app == "Firefox" && groups[1].count == 1);
+    CHECK(groups[0].ageLabel == "Now");
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+
+  // Dock hit-testing matches drawn button geometry.
+  {
+    LockConfig c;
+    DockLayout L = makeDockLayout({3440, 1440, 1.f, 60.f, 30.f, 220.f}, c, 0.f);
+    CHECK(L.hit(L.password.cx(), L.password.cy()) == DockHit::Password);
+    CHECK(L.hit(L.buttons[0].box.cx(), L.buttons[0].box.cy()) == DockHit::Submit);
+    CHECK(L.hit(L.buttons[3].box.cx(), L.buttons[3].box.cy()) == DockHit::Poweroff);
+    CHECK(L.hit(0.f, 0.f) == DockHit::None);
+    c.showPower = false;
+    DockLayout L2 = makeDockLayout({3440, 1440, 1.f, 60.f, 30.f, 220.f}, c, 0.f);
+    CHECK(L2.buttons.size() == 1);
+  }
 
   if (failures == 0)
     std::puts("all tests passed");

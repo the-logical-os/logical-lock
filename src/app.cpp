@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -90,6 +91,35 @@ void kbRepeat(void *d, wl_keyboard *, int32_t rate, int32_t delay) {
   A(d)->onRepeatInfo(rate, delay);
 }
 const wl_keyboard_listener kbL{kbKeymap, kbEnter, kbLeave, kbKey, kbMods, kbRepeat};
+
+void ptrEnter(void *d, wl_pointer *, uint32_t serial, wl_surface *surf,
+              wl_fixed_t sx, wl_fixed_t sy) {
+  A(d)->onPointerEnter(serial, surf, wl_fixed_to_double(sx), wl_fixed_to_double(sy));
+}
+void ptrLeave(void *d, wl_pointer *, uint32_t serial, wl_surface *) {
+  A(d)->onPointerLeave(serial);
+}
+void ptrMotion(void *d, wl_pointer *, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
+  A(d)->onPointerMotion(time, wl_fixed_to_double(sx), wl_fixed_to_double(sy));
+}
+void ptrButton(void *d, wl_pointer *, uint32_t serial, uint32_t time, uint32_t button,
+               uint32_t state) {
+  A(d)->onPointerButton(serial, time, button, state);
+}
+void ptrAxis(void *, wl_pointer *, uint32_t, uint32_t, wl_fixed_t) {}
+// libwayland aborts if any listener slot up to the bound object version is NULL,
+// so every wl_pointer event (including later protocol versions) must be populated.
+void ptrFrame(void *, wl_pointer *) {}
+void ptrAxisSource(void *, wl_pointer *, uint32_t) {}
+void ptrAxisStop(void *, wl_pointer *, uint32_t, uint32_t) {}
+void ptrAxisDiscrete(void *, wl_pointer *, uint32_t, int32_t) {}
+void ptrAxisValue120(void *, wl_pointer *, uint32_t, int32_t) {}
+void ptrAxisRelativeDirection(void *, wl_pointer *, uint32_t, uint32_t) {}
+void ptrWarp(void *, wl_pointer *, wl_fixed_t, wl_fixed_t) {}
+const wl_pointer_listener ptrL{
+    ptrEnter, ptrLeave,     ptrMotion,          ptrButton,
+    ptrAxis,  ptrFrame,     ptrAxisSource,      ptrAxisStop,
+    ptrAxisDiscrete, ptrAxisValue120, ptrAxisRelativeDirection, ptrWarp};
 } // namespace
 
 // ------------------------------------------------------------------ lifecycle
@@ -120,6 +150,12 @@ App::~App() {
   }
   if (kbd_)
     wl_keyboard_release(kbd_);
+  if (ptr_)
+    wl_pointer_release(ptr_);
+  if (cursorSurface_)
+    wl_surface_destroy(cursorSurface_);
+  if (cursorTheme_)
+    wl_cursor_theme_destroy(cursorTheme_);
   if (lockMgr_)
     ext_session_lock_manager_v1_destroy(lockMgr_);
   if (reg_)
@@ -147,7 +183,10 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
   std::string i = iface;
   if (i == wl_compositor_interface.name) {
     compositor_ = static_cast<wl_compositor *>(
-        wl_registry_bind(r, name, &wl_compositor_interface, std::min(ver, 4u)));
+        wl_registry_bind(r, name, &wl_compositor_interface, std::min(ver, 5u)));
+  } else if (i == wl_shm_interface.name && !shm_) {
+    shm_ = static_cast<wl_shm *>(
+        wl_registry_bind(r, name, &wl_shm_interface, std::min(ver, 1u)));
   } else if (i == wl_seat_interface.name && !seat_) {
     seat_ = static_cast<wl_seat *>(
         wl_registry_bind(r, name, &wl_seat_interface, std::min(ver, 5u)));
@@ -218,7 +257,6 @@ void App::createLockSurface(Output *o) {
   o->surface = wl_compositor_create_surface(compositor_);
   o->lockSurface = ext_session_lock_v1_get_lock_surface(lock_, o->surface, o->wl);
   ext_session_lock_surface_v1_add_listener(o->lockSurface, &lsL, o);
-  wl_surface_commit(o->surface);
 }
 
 void App::onOutputScale(Output *o, int32_t scale) {
@@ -317,7 +355,201 @@ void App::onSeatCaps(wl_seat *seat, uint32_t caps) {
   if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !kbd_) {
     kbd_ = wl_seat_get_keyboard(seat);
     wl_keyboard_add_listener(kbd_, &kbL, this);
+  } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && kbd_) {
+    wl_keyboard_release(kbd_);
+    kbd_ = nullptr;
   }
+  if ((caps & WL_SEAT_CAPABILITY_POINTER) && !ptr_) {
+    ptr_ = wl_seat_get_pointer(seat);
+    wl_pointer_add_listener(ptr_, &ptrL, this);
+  } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && ptr_) {
+    wl_pointer_release(ptr_);
+    ptr_ = nullptr;
+    onPointerLeave(0);
+  }
+}
+
+// ------------------------------------------------------------------ pointer
+static DockButton dockButtonFor(DockHit h) {
+  switch (h) {
+  case DockHit::Submit:
+    return DockButton::Submit;
+  case DockHit::Sleep:
+    return DockButton::Sleep;
+  case DockHit::Reboot:
+    return DockButton::Reboot;
+  case DockHit::Poweroff:
+    return DockButton::Poweroff;
+  default:
+    return DockButton::Count;
+  }
+}
+
+void App::updateCursor(DockHit hit) {
+  if (!cursorSurface_ || !pointerSerial_)
+    return;
+  wl_cursor *cur = cursorDefault_;
+  if (hit == DockHit::Password)
+    cur = cursorText_ ? cursorText_ : cursorDefault_;
+  else if (hit != DockHit::None)
+    cur = cursorPointer_ ? cursorPointer_ : cursorDefault_;
+  if (!cur || cur->image_count < 1)
+    return;
+  wl_cursor_image *img = cur->images[0];
+  wl_buffer *buf = wl_cursor_image_get_buffer(img);
+  if (!buf)
+    return;
+  wl_surface_attach(cursorSurface_, buf, 0, 0);
+  wl_surface_damage_buffer(cursorSurface_, 0, 0, img->width, img->height);
+  if (wl_surface_get_version(cursorSurface_) >= 5)
+    wl_surface_offset(cursorSurface_, -int(img->hotspot_x), -int(img->hotspot_y));
+  wl_surface_commit(cursorSurface_);
+}
+
+void App::updatePointer(DockHit hit) {
+  DockButton db = dockButtonFor(hit);
+  for (int i = 0; i < int(DockButton::Count); ++i)
+    scene_->setHover(DockButton(i), DockButton(i) == db);
+  if (hit == hovered_ && pressed_ == DockHit::None)
+    return;
+  hovered_ = hit;
+  updateCursor(hit);
+  wakeAll();
+}
+
+void App::onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy) {
+  pointerSerial_ = serial;
+  pointerOutput_ = nullptr;
+  for (auto &o : outputs_)
+    if (o->surface == surf) {
+      pointerOutput_ = o.get();
+      break;
+    }
+  pointerX_ = sx;
+  pointerY_ = sy;
+  if (pointerOutput_) {
+    updatePointer(pointerOutput_->layout.hit(sx * pointerOutput_->scale,
+                                             sy * pointerOutput_->scale));
+  }
+}
+
+void App::onPointerLeave(uint32_t serial) {
+  (void)serial;
+  pointerOutput_ = nullptr;
+  pressed_ = DockHit::None;
+  scene_->resetPointers();
+  hovered_ = DockHit::None;
+  if (cursorSurface_) {
+    wl_surface_attach(cursorSurface_, nullptr, 0, 0);
+    wl_surface_commit(cursorSurface_);
+  }
+  wakeAll();
+}
+
+void App::onPointerMotion(uint32_t time, double sx, double sy) {
+  (void)time;
+  pointerX_ = sx;
+  pointerY_ = sy;
+  if (!pointerOutput_ || scene_->unlocking())
+    return;
+  DockHit h = pointerOutput_->layout.hit(sx * pointerOutput_->scale,
+                                         sy * pointerOutput_->scale);
+  updatePointer(h);
+}
+
+void App::triggerPowerAction(DockHit hit) {
+  const char *action = nullptr;
+  if (hit == DockHit::Sleep)
+    action = "suspend";
+  else if (hit == DockHit::Reboot)
+    action = "reboot";
+  else if (hit == DockHit::Poweroff)
+    action = "poweroff";
+  if (!action)
+    return;
+  LLOG("power action: systemctl %s", action);
+  pid_t pid = fork();
+  if (pid == 0) {
+    execlp("systemctl", "systemctl", action, (char *)nullptr);
+    _exit(127);
+  }
+}
+
+void App::onPointerButton(uint32_t serial, uint32_t time, uint32_t button,
+                          uint32_t state) {
+  (void)time;
+  pointerSerial_ = serial;
+  if (button != 0x110 || !pointerOutput_ || scene_->unlocking()) // BTN_LEFT
+    return;
+  DockHit h = pointerOutput_->layout.hit(pointerX_ * pointerOutput_->scale,
+                                         pointerY_ * pointerOutput_->scale);
+  if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+    pressed_ = h;
+    DockButton db = dockButtonFor(h);
+    for (int i = 0; i < int(DockButton::Count); ++i)
+      scene_->setPressed(DockButton(i), DockButton(i) == db);
+    scene_->touch(nowSeconds());
+    wakeAll();
+  } else if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+    DockHit was = pressed_;
+    pressed_ = DockHit::None;
+    for (int i = 0; i < int(DockButton::Count); ++i)
+      scene_->setPressed(DockButton(i), false);
+    updatePointer(h);
+    updateCursor(h);
+    if (was == DockHit::None || was != h) {
+      wakeAll();
+      return;
+    }
+    if (was == DockHit::Submit || was == DockHit::Password) {
+      if (pwLen_ == 0)
+        scene_->wake(nowSeconds());
+      else
+        submitPassword();
+      wakeAll();
+    } else {
+      triggerPowerAction(was);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ notifications
+void App::refreshNotifications() {
+  if (!cfg_.showNotifications)
+    return;
+  double now = nowSeconds();
+  if (lastNotifCheck_ >= 0 && now - lastNotifCheck_ < 1.0)
+    return;
+  lastNotifCheck_ = now;
+  int64_t wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count();
+  bool changed = false;
+  std::error_code ec;
+  std::string stamp;
+  if (std::filesystem::is_regular_file(notifPath_, ec)) {
+    auto mt = std::filesystem::last_write_time(notifPath_, ec);
+    if (!ec)
+      stamp = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 mt.time_since_epoch())
+                                 .count()) +
+              ':' + std::to_string(std::filesystem::file_size(notifPath_, ec));
+  }
+  if (stamp != notifStamp_) {
+    notifStamp_ = stamp;
+    notifications_ = loadNotificationGroups(notifPath_, wallMs,
+                                            cfg_.notificationMaxAgeSec);
+    changed = true;
+  }
+  // Relative age labels ("Now" -> "2m") age even when the file is unchanged.
+  if (!notifications_.empty() && wallMs / 60000 != notifNowWallMs_ / 60000) {
+    for (auto &g : notifications_)
+      g.ageLabel = relativeAgeLabel(g.latestMs, wallMs);
+    changed = true;
+  }
+  notifNowWallMs_ = wallMs;
+  if (changed)
+    wakeAll();
 }
 
 void App::onKeymap(uint32_t fmt, int fd, uint32_t size) {
@@ -526,7 +758,24 @@ FrameInfo App::makeFrameInfo() {
     std::snprintf(date + strlen(date), sizeof date - strlen(date), "%d", lt.tm_mday);
   }
   fi.dateText = date;
-  fi.statusText = statusText_;
+  fi.hour = lt.tm_hour;
+  fi.minute = lt.tm_min;
+  fi.second = lt.tm_sec;
+  const char *u = std::getenv("USER");
+  fi.userText = (u && *u) ? u : "user";
+  fi.hintText = "Password";
+  fi.subBadgeText = scene_->verifying()
+                        ? "Verifying..."
+                        : (scene_->errorFlash() > 0.08f ? "Wrong password" : "");
+  std::string st = statusText_;
+  if (st.rfind("English", 0) == 0)
+    st = "en";
+  else if (st.rfind("Russian", 0) == 0)
+    st = "ru";
+  else if (st.size() > 14)
+    st = st.substr(0, 14);
+  fi.statusText = st;
+  fi.notifications = notifications_;
   lastMinute_ = lt.tm_min;
   return fi;
 }
@@ -582,6 +831,7 @@ void App::draw(Output *o) {
   FrameInfo fi = makeFrameInfo();
   int W = o->w * o->scale, H = o->h * o->scale;
   renderer_.render(o->gl, W, H, float(o->scale), fi);
+  o->layout = fi.layout;
 
   if (scene_->active()) {
     o->frameCb = wl_surface_frame(o->surface);
@@ -618,6 +868,9 @@ int App::nextTimeoutMs() {
   time_t t = time(nullptr);
   double toMinute = 60.0 - double(t % 60);
   consider(now + toMinute + 0.02);
+  // Cached stat of the notification history file (no D-Bus, no redraw unless changed).
+  if (cfg_.showNotifications)
+    consider(std::max(0.0, lastNotifCheck_) + 1.0);
   if (best < 0)
     return -1;
   return std::max(0, int(std::ceil((best - now) * 1000.0)));
@@ -630,6 +883,8 @@ int App::run() {
   LLOG("startup: config loaded (wallpaper='%s', preset=%d, style=%d)",
        cfg_.wallpaperPath.c_str(), int(cfg_.preset), int(cfg_.clockStyle));
   scene_ = std::make_unique<Scene>(cfg_);
+  notifPath_ = cfg_.notificationStateFile.empty() ? defaultNotificationStatePath()
+                                                  : cfg_.notificationStateFile;
 
   dpy_ = wl_display_connect(nullptr);
   if (!dpy_) {
@@ -667,6 +922,17 @@ int App::run() {
 
   LLOG("startup: EGL/GLES3 ok, requesting session lock");
   repeatFd_ = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+
+  if (shm_) {
+    cursorTheme_ = wl_cursor_theme_load(nullptr, 24, shm_);
+    if (cursorTheme_) {
+      cursorDefault_ = wl_cursor_theme_get_cursor(cursorTheme_, "left_ptr");
+      cursorPointer_ = wl_cursor_theme_get_cursor(cursorTheme_, "hand2");
+      cursorText_ = wl_cursor_theme_get_cursor(cursorTheme_, "text");
+    }
+    cursorSurface_ = wl_compositor_create_surface(compositor_);
+  }
+  refreshNotifications();
 
   // Take the lock, then immediately create a cover surface for every output.
   lock_ = ext_session_lock_manager_v1_lock(lockMgr_);
@@ -741,7 +1007,8 @@ int App::run() {
         wakeAll();
       }
     }
-    // Timers: scene deadlines, forced unlock, clock minute rollover.
+    // Timers: scene deadlines, forced unlock, clock minute rollover, notifications.
+    refreshNotifications();
     double now = nowSeconds();
     if (scene_->nextDeadline() >= 0 && scene_->nextDeadline() <= now) {
       wakeAll();

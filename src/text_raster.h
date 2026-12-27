@@ -15,7 +15,8 @@ struct FontSpec {
   bool variable = true; // emit font-variations
   double lineSpacing = 1.0;
   bool center = false;  // centre multi-line text
-  bool tabularDigits = false;
+  bool tabularDigits = false; // apply tnum to digit runs only
+  int maxWidth = 0;     // >0 ellipsizes a single line to this width (device px)
 };
 
 struct TextBitmap {
@@ -25,6 +26,6 @@ struct TextBitmap {
 };
 
 TextBitmap rasterizeText(const std::string &utf8, const FontSpec &spec);
-std::string fontKey(const std::string &text, const FontSpec &spec);
+std::string fontKey(const std::string &text, const FontSpec &s);
 
 } // namespace llock

@@ -1,5 +1,5 @@
 Name:           logical-lock
-Version:        1.0.0
+Version:        1.0.3
 # ALWAYS change this index after rebuilding
 Release:        1%{?dist}
 Summary:        Material 3 Expressive GPU session locker for Wayland (ext-session-lock-v1)

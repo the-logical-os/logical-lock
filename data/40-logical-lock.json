@@ -29,8 +29,9 @@
           "style": "chips",
           "key": "clock.style",
           "label": "Clock layout",
-          "default": "stacked",
+          "default": "expressive_dial",
           "options": [
+            { "label": "Expressive Dial", "icon": "schedule", "value": "expressive_dial" },
             { "label": "Stacked Bold", "icon": "view_agenda", "value": "stacked" },
             { "label": "Compact Side", "icon": "view_sidebar", "value": "side" },
             { "label": "Tall Condensed", "icon": "format_line_spacing", "value": "tall" }
@@ -81,7 +82,9 @@
         },
         { "type": "slider", "key": "animation.speed", "label": "Speed multiplier", "icon": "speed", "min": 25, "max": 300, "step": 5, "scale": 100, "integer": true, "unit": "%", "default": 1.0 },
         { "type": "toggle", "key": "animation.bouncy", "label": "Spring bounciness", "description": "Off switches spatial springs to critical damping (no overshoot)", "icon": "sports_basketball", "default": true },
-        { "type": "toggle", "key": "animation.blur", "label": "Animate wallpaper blur", "description": "Off shows the blurred wallpaper immediately", "icon": "blur_on", "default": true }
+        { "type": "toggle", "key": "animation.blur", "label": "Animate wallpaper blur", "description": "Off shows the blurred wallpaper immediately", "icon": "blur_on", "default": true },
+        { "type": "slider", "key": "background.blur", "label": "Wallpaper blur", "description": "Subtle blur keeps the wallpaper recognizable", "icon": "blur_on", "min": 0, "max": 100, "step": 1, "scale": 100, "integer": true, "unit": "%", "default": 0.10 },
+        { "type": "slider", "key": "background.scrim", "label": "Legibility scrim", "icon": "contrast", "min": 0, "max": 100, "step": 1, "scale": 100, "integer": true, "unit": "%", "default": 0.16 }
       ]
     },
     {
@@ -96,6 +99,20 @@
         { "type": "toggle", "key": "input.morph", "label": "Expressive morphing shapes", "description": "Off falls back to simple dots", "icon": "interests", "default": true },
         { "type": "slider", "key": "input.idleTimeout", "label": "Collapse after inactivity", "icon": "timer", "min": 2, "max": 60, "step": 1, "integer": true, "unit": "s", "default": 12 },
         { "type": "toggle", "key": "status.show", "label": "Status row", "description": "Keyboard layout, Caps Lock and battery", "icon": "info", "default": true }
+      ]
+    },
+    {
+      "id": "logical-lock.notifications",
+      "page": "lockscreen",
+      "title": "Notifications & power",
+      "description": "Redacted notification cards and bottom power actions",
+      "icon": "notifications",
+      "priority": 40,
+      "config": "lock",
+      "items": [
+        { "type": "toggle", "key": "notifications.show", "label": "Show redacted notifications", "description": "App name, icon and count only; message text is never displayed", "icon": "notifications", "default": true },
+        { "type": "slider", "key": "notifications.maxCount", "label": "Maximum notification groups", "icon": "format_list_numbered", "min": 0, "max": 6, "step": 1, "integer": true, "default": 3 },
+        { "type": "toggle", "key": "power.show", "label": "Show power buttons", "description": "Sleep, reboot and power off actions in the bottom dock", "icon": "power_settings_new", "default": true }
       ]
     }
   ],

@@ -14,6 +14,7 @@ option(LOGICAL_LOCK_DEV_STUB_PAM
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(WAYLAND_CURSOR REQUIRED IMPORTED_TARGET wayland-cursor)
 pkg_check_modules(WAYLAND_EGL REQUIRED IMPORTED_TARGET wayland-egl)
 pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
 pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
@@ -21,6 +22,7 @@ pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
 pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+pkg_check_modules(LIBRSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
 
 if(LOGICAL_LOCK_DEV_STUB_PAM)
     message(WARNING "logical-lock: INSECURE development build, PAM is replaced by a stub password")
@@ -65,7 +67,9 @@ set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 add_library(logical_lock_core STATIC
     src/config.cpp
     src/scene.cpp
-    src/shapes.cpp)
+    src/shapes.cpp
+    src/layout.cpp
+    src/notifications.cpp)
 target_include_directories(logical_lock_core PUBLIC src)
 target_compile_options(logical_lock_core PRIVATE ${WARN})
 
@@ -74,6 +78,7 @@ add_executable(logical-lock
     "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
     src/gl_util.cpp
     src/text_raster.cpp
+    src/icon_raster.cpp
     src/renderer.cpp
     src/pam_auth.cpp
     src/app.cpp
@@ -82,8 +87,10 @@ target_include_directories(logical-lock PRIVATE src "${GEN_DIR}")
 target_compile_options(logical-lock PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${WARN}>)
 target_link_libraries(logical-lock PRIVATE
     logical_lock_core
-    PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_EGL PkgConfig::EGL PkgConfig::GLES
+    PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_CURSOR PkgConfig::WAYLAND_EGL
+    PkgConfig::EGL PkgConfig::GLES
     PkgConfig::XKBCOMMON PkgConfig::CAIRO PkgConfig::PANGOCAIRO PkgConfig::GDK_PIXBUF
+    PkgConfig::LIBRSVG
     Threads::Threads)
 if(LOGICAL_LOCK_DEV_STUB_PAM)
     target_compile_definitions(logical-lock PRIVATE LOGICAL_LOCK_DEV_STUB_PAM=1)

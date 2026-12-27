@@ -8,6 +8,13 @@
 
 namespace llock {
 
+enum class DockButton { Submit = 0, Sleep, Reboot, Poweroff, Count };
+
+struct ButtonFeedback {
+  Spring hover;
+  Spring press;
+};
+
 struct CharSlot {
   Spring pop;     // scale 0..1 (overshoots)
   Spring morph;   // 0 = pop silhouette, 1 = settled silhouette
@@ -41,6 +48,11 @@ public:
   void collapse(double now);
   void beginUnlock(double now);
   void touch(double now) { lastInput_ = now; }
+  void setHover(DockButton b, bool on);
+  void setPressed(DockButton b, bool on);
+  void resetPointers();
+  float hover(DockButton b) const { return buttons_[int(b)].hover.x; }
+  float pressed(DockButton b) const { return buttons_[int(b)].press.x; }
   bool consumeCollapsed() {
     bool c = collapsed_;
     collapsed_ = false;
@@ -60,6 +72,7 @@ public:
   float scrimAlpha() const;
   float zoom() const;
   float clockAlpha() const;
+  float clockIn() const { return clockIn_.x; }
   float clockScale() const;
   float clockOffsetY() const; // px
   float statusAlpha() const { return clockAlpha(); }
@@ -85,6 +98,7 @@ private:
   std::vector<CharSlot> slots_;
 
   Spring lockT_, clockIn_, clockA_, pillOpen_, pillWidth_, shake_, flash_, glow_, unlockT_;
+  ButtonFeedback buttons_[int(DockButton::Count)];
   bool unlocking_ = false, verifying_ = false, started_ = false;
   double last_ = 0, acc_ = 0, lastInput_ = 0;
   double clockStartAt_ = -1, closeAt_ = -1;

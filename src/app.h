@@ -1,5 +1,6 @@
 #pragma once
 #include <wayland-client.h>
+#include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include <memory>
@@ -8,6 +9,8 @@
 #include <vector>
 
 #include "config.h"
+#include "layout.h"
+#include "notifications.h"
 #include "pam_auth.h"
 #include "renderer.h"
 #include "scene.h"
@@ -34,6 +37,7 @@ struct Output {
   wl_callback *frameCb = nullptr;
   bool wantDraw = false;
   OutputGL gl;
+  DockLayout layout; // latest device-pixel dock geometry for pointer hit tests
 };
 
 class App {
@@ -57,6 +61,10 @@ public:
   void onRepeatInfo(int32_t rate, int32_t delay);
   void onKeyboardLeave();
   void onOutputScale(Output *o, int32_t scale);
+  void onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy);
+  void onPointerLeave(uint32_t serial);
+  void onPointerMotion(uint32_t time, double sx, double sy);
+  void onPointerButton(uint32_t serial, uint32_t time, uint32_t button, uint32_t state);
 
 private:
   void createLockSurface(Output *o);
@@ -72,20 +80,38 @@ private:
   void wipePassword();
   void submitPassword();
   void refreshStatus();
+  void refreshNotifications();
   FrameInfo makeFrameInfo();
   void doUnlock();
   void armRepeat(uint32_t code);
   void disarmRepeat();
   int nextTimeoutMs();
+  void updatePointer(DockHit hit);
+  void updateCursor(DockHit hit);
+  void triggerPowerAction(DockHit hit);
 
   wl_display *dpy_ = nullptr;
   wl_registry *reg_ = nullptr;
   wl_compositor *compositor_ = nullptr;
+  wl_shm *shm_ = nullptr;
   wl_seat *seat_ = nullptr;
   wl_keyboard *kbd_ = nullptr;
+  wl_pointer *ptr_ = nullptr;
   ext_session_lock_manager_v1 *lockMgr_ = nullptr;
   ext_session_lock_v1 *lock_ = nullptr;
   std::vector<std::unique_ptr<Output>> outputs_;
+
+  // Pointer / cursor state
+  wl_cursor_theme *cursorTheme_ = nullptr;
+  wl_cursor *cursorDefault_ = nullptr;
+  wl_cursor *cursorPointer_ = nullptr;
+  wl_cursor *cursorText_ = nullptr;
+  wl_surface *cursorSurface_ = nullptr;
+  uint32_t pointerSerial_ = 0;
+  Output *pointerOutput_ = nullptr;
+  DockHit hovered_ = DockHit::None;
+  DockHit pressed_ = DockHit::None;
+  double pointerX_ = 0, pointerY_ = 0;
 
   xkb_context *xkb_ = nullptr;
   xkb_keymap *keymap_ = nullptr;
@@ -108,6 +134,13 @@ private:
   double unlockStartedAt_ = -1;
   std::string statusText_;
   int lastMinute_ = -1;
+
+  // Redacted notification history state (read-only from logical-notifications).
+  std::string notifPath_;
+  std::vector<NotifGroup> notifications_;
+  std::string notifStamp_;
+  double lastNotifCheck_ = -1;
+  int64_t notifNowWallMs_ = 0;
 
   // Wallpaper decoding (CPU only; GL upload happens on the render thread).
   int wallFd_ = -1;
