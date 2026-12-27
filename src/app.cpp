@@ -1088,36 +1088,42 @@ void App::handleKeySym(uint32_t code, bool repeat) {
 }
 
 // ------------------------------------------------------------------ battery & notifications
-void App::refreshBattery(bool force) {
+bool App::refreshBattery(bool force) {
   double now = nowSeconds();
   if (!force && lastBatteryCheck_ >= 0.0 && now - lastBatteryCheck_ < 30.0)
-    return;
+    return false;
   lastBatteryCheck_ = now;
+  const bool prevAvail = batteryAvailable_;
+  const bool prevChg = batteryCharging_;
+  const bool prevLow = batteryLow_;
+  const int prevPct = batteryPercent_;
   batteryAvailable_ = false;
   batteryCharging_ = false;
   batteryLow_ = false;
   batteryPercent_ = 0;
 
   std::error_code ec;
-  if (!fs::is_directory("/sys/class/power_supply", ec))
-    return;
-  for (const auto &e : fs::directory_iterator("/sys/class/power_supply", ec)) {
-    std::string nm = e.path().filename().string();
-    if (nm.rfind("BAT", 0) != 0)
-      continue;
-    std::ifstream cap(e.path() / "capacity"), st(e.path() / "status");
-    int pct = -1;
-    std::string status;
-    if (cap >> pct) {
-      st >> status;
-      batteryAvailable_ = true;
-      batteryPercent_ = std::clamp(pct, 0, 100);
-      batteryCharging_ = (status == "Charging");
-      batteryLow_ = batteryAvailable_ && !batteryCharging_ &&
-                    batteryPercent_ <= cfg_.batteryLowPercent;
-      break;
+  if (fs::is_directory("/sys/class/power_supply", ec)) {
+    for (const auto &e : fs::directory_iterator("/sys/class/power_supply", ec)) {
+      std::string nm = e.path().filename().string();
+      if (nm.rfind("BAT", 0) != 0)
+        continue;
+      std::ifstream cap(e.path() / "capacity"), st(e.path() / "status");
+      int pct = -1;
+      std::string status;
+      if (cap >> pct) {
+        st >> status;
+        batteryAvailable_ = true;
+        batteryPercent_ = std::clamp(pct, 0, 100);
+        batteryCharging_ = (status == "Charging");
+        batteryLow_ = batteryAvailable_ && !batteryCharging_ &&
+                      batteryPercent_ <= cfg_.batteryLowPercent;
+        break;
+      }
     }
   }
+  return prevAvail != batteryAvailable_ || prevChg != batteryCharging_ ||
+         prevLow != batteryLow_ || prevPct != batteryPercent_;
 }
 
 void App::refreshNotifications() {
@@ -1244,7 +1250,8 @@ void App::wakeAll() {
 
 void App::onFrame(Output *o, wl_callback *cb) {
   wl_callback_destroy(cb);
-  o->frameCb = nullptr;
+  if (o->frameCb == cb)
+    o->frameCb = nullptr;
   if (o->wantDraw || (scene_ && scene_->active()))
     draw(o);
 }
@@ -1645,7 +1652,8 @@ int App::run() {
     double now = nowSeconds();
     if (cursorHideAt_ >= 0.0 && now >= cursorHideAt_)
       hideCursor();
-    refreshBattery(false);
+    if (refreshBattery(false))
+      wakeAll();
     refreshNotifications();
     if (scene_->nextDeadline() >= 0.0 && scene_->nextDeadline() <= now)
       wakeAll();

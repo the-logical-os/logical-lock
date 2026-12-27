@@ -100,7 +100,7 @@ private:
   void wipePassword();
   void submitPassword();
   void refreshXkbState();
-  void refreshBattery(bool force = false);
+  bool refreshBattery(bool force = false);
   void refreshNotifications();
   FrameInfo makeFrameInfo();
   void doUnlock();
