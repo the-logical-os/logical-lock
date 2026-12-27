@@ -60,18 +60,12 @@ bool readJsonFile(const std::string &path, Json &j) {
   return readFileCapped(path, txt) && parseJson(txt, j) && j.type == Json::Obj;
 }
 
-template <typename Enum>
-std::string allowOneOf(const std::string &val, std::initializer_list<const char *> allowed,
-                       const std::string &fallback, Enum = {}) {
+std::string allowStr(const std::string &val, std::initializer_list<const char *> allowed,
+                     const std::string &fallback) {
   for (const char *a : allowed)
     if (val == a)
       return val;
   return fallback;
-}
-
-std::string allowStr(const std::string &val, std::initializer_list<const char *> allowed,
-                     const std::string &fallback) {
-  return allowOneOf<int>(val, allowed, fallback);
 }
 
 void syncAliases(LockConfig &c) {

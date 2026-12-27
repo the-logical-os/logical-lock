@@ -311,8 +311,8 @@ void main() {
     if (abs(p.x) > hs * 1.4 || abs(p.y) > hs * 1.4)
       continue;
     float d = evalShape(int(uB[i].x + 0.5), p, hs);
-    float aa = max(fwidth(d), 1e-4);
-    float cov = clamp(0.5 - d / aa, 0.0, 1.0) * clamp(uB[i].y, 0.0, 1.0);
+    // d is already in device px; avoid calling fwidth() inside a divergent branch.
+    float cov = clamp(0.5 - d, 0.0, 1.0) * clamp(uB[i].y, 0.0, 1.0);
     vec4 sc = mix(uColStart, uColEnd, clamp(uB[i].z, 0.0, 1.0));
     float a = cov * sc.a;
     acc = vec4(sc.rgb * a, a) + acc * (1.0 - a);
@@ -916,11 +916,22 @@ void Renderer::buildBlur(OutputGL &out, int W, int H, float scale, float blurRad
 
   const int levels = scale >= 1.75f ? 5 : 4;
   const int bw = std::max(2, W / 2), bh = std::max(2, H / 2);
-  for (int i = 0; i <= levels; ++i) {
+  if (!out.lvl[0].create(std::max(1, bw), std::max(1, bh))) {
+    out.sizeW = W;
+    out.sizeH = H;
+    out.blurRadiusBuilt = blurRadius;
+    out.blurGeneration = wallGen_;
+    return;
+  }
+  for (int i = 1; i <= levels; ++i) {
     if (!out.lvl[i].create(std::max(1, bw >> i), std::max(1, bh >> i))) {
       for (auto &l : out.lvl)
         l.destroy();
       out.levels = 0;
+      out.sizeW = W;
+      out.sizeH = H;
+      out.blurRadiusBuilt = blurRadius;
+      out.blurGeneration = wallGen_;
       return;
     }
   }
@@ -1076,6 +1087,9 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
     for (auto &l : out.lvl)
       l.destroy();
     out.levels = 0;
+    out.sizeW = out.sizeH = 0;
+    out.blurRadiusBuilt = -1.f;
+    out.blurGeneration = 0;
   }
 
   glBindFramebuffer(GL_FRAMEBUFFER, 0);

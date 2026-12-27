@@ -1430,7 +1430,9 @@ int App::runSelfCheck() {
         ok = false;
       std::string glErr;
       if (renderer_.init(dpy_, glErr)) {
-        std::printf("[check] egl/gles3: ok (shaders compiled, surfaceless=%d)\n",
+        std::printf("[check] egl/gles3: ok (%s, surfaceless=%d)\n",
+                    renderer_.surfacelessReady() ? "shaders compiled"
+                                                 : "context ready; shaders deferred until surface",
                     renderer_.surfacelessReady() ? 1 : 0);
       } else {
         std::printf("[check] egl/gles3: FAIL (%s)\n", glErr.c_str());
