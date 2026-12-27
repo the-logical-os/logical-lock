@@ -1,0 +1,113 @@
+{
+  "id": "logical-lock",
+  "name": "Logical Lock",
+  "config": "lock",
+  "priority": 70,
+  "primaryPage": "lockscreen",
+  "primarySection": "logical-lock.clock",
+  "pages": [
+    {
+      "id": "lockscreen",
+      "title": "Lockscreen",
+      "icon": "lock",
+      "priority": 55,
+      "hideIfEmpty": false
+    }
+  ],
+  "sections": [
+    {
+      "id": "logical-lock.clock",
+      "page": "lockscreen",
+      "title": "Clock",
+      "description": "Layout, typography and color of the lockscreen clock",
+      "icon": "schedule",
+      "priority": 10,
+      "config": "lock",
+      "items": [
+        {
+          "type": "choose",
+          "style": "chips",
+          "key": "clock.style",
+          "label": "Clock layout",
+          "default": "stacked",
+          "options": [
+            { "label": "Stacked Bold", "icon": "view_agenda", "value": "stacked" },
+            { "label": "Compact Side", "icon": "view_sidebar", "value": "side" },
+            { "label": "Tall Condensed", "icon": "format_line_spacing", "value": "tall" }
+          ]
+        },
+        {
+          "type": "choose",
+          "style": "chips",
+          "key": "clock.color",
+          "label": "Clock color role",
+          "default": "primary",
+          "options": [
+            { "label": "Primary", "icon": "palette", "value": "primary" },
+            { "label": "On surface", "icon": "contrast", "value": "on_surface" },
+            { "label": "Secondary", "icon": "colorize", "value": "secondary" },
+            { "label": "Tertiary", "icon": "brush", "value": "tertiary" }
+          ]
+        },
+        { "type": "toggle", "key": "clock.hour24", "label": "24-hour time", "icon": "schedule", "default": true },
+        { "type": "input", "key": "clock.font", "label": "Clock font family", "description": "Any installed font; variable fonts such as Google Sans Flex unlock the axes below", "placeholder": "Google Sans Flex", "default": "Google Sans Flex" },
+        { "type": "slider", "key": "clock.size", "label": "Clock size", "icon": "format_size", "min": 40, "max": 200, "step": 5, "scale": 100, "integer": true, "unit": "%", "default": 1.0 },
+        { "type": "toggle", "key": "clock.variableAxes", "label": "Variable font axes", "description": "Apply weight, width and roundness axes when the font supports them", "icon": "tune", "default": true },
+        { "type": "slider", "key": "clock.weight", "label": "Weight (wght)", "description": "0 uses the layout's default", "icon": "format_bold", "min": 0, "max": 1000, "step": 50, "integer": true, "default": 0, "enabledWhen": "clock.variableAxes" },
+        { "type": "slider", "key": "clock.width", "label": "Width (wdth)", "description": "0 uses the layout's default", "icon": "width", "min": 0, "max": 150, "step": 5, "integer": true, "default": 0, "enabledWhen": "clock.variableAxes" },
+        { "type": "slider", "key": "clock.round", "label": "Roundness (ROND)", "icon": "rounded_corner", "min": 0, "max": 100, "step": 10, "integer": true, "unit": "%", "default": 100, "enabledWhen": "clock.variableAxes" }
+      ]
+    },
+    {
+      "id": "logical-lock.animation",
+      "page": "lockscreen",
+      "title": "Animation",
+      "description": "Spring motion and wallpaper blur",
+      "icon": "animation",
+      "priority": 20,
+      "config": "lock",
+      "items": [
+        {
+          "type": "choose",
+          "style": "segmented",
+          "key": "animation.preset",
+          "label": "Animation preset",
+          "default": "expressive",
+          "options": [
+            { "label": "Expressive", "value": "expressive" },
+            { "label": "Balanced", "value": "balanced" },
+            { "label": "Minimal", "value": "minimal" }
+          ]
+        },
+        { "type": "slider", "key": "animation.speed", "label": "Speed multiplier", "icon": "speed", "min": 25, "max": 300, "step": 5, "scale": 100, "integer": true, "unit": "%", "default": 1.0 },
+        { "type": "toggle", "key": "animation.bouncy", "label": "Spring bounciness", "description": "Off switches spatial springs to critical damping (no overshoot)", "icon": "sports_basketball", "default": true },
+        { "type": "toggle", "key": "animation.blur", "label": "Animate wallpaper blur", "description": "Off shows the blurred wallpaper immediately", "icon": "blur_on", "default": true }
+      ]
+    },
+    {
+      "id": "logical-lock.input",
+      "page": "lockscreen",
+      "title": "Password field",
+      "description": "Shape-morphing input feedback",
+      "icon": "password",
+      "priority": 30,
+      "config": "lock",
+      "items": [
+        { "type": "toggle", "key": "input.morph", "label": "Expressive morphing shapes", "description": "Off falls back to simple dots", "icon": "interests", "default": true },
+        { "type": "slider", "key": "input.idleTimeout", "label": "Collapse after inactivity", "icon": "timer", "min": 2, "max": 60, "step": 1, "integer": true, "unit": "s", "default": 12 },
+        { "type": "toggle", "key": "status.show", "label": "Status row", "description": "Keyboard layout, Caps Lock and battery", "icon": "info", "default": true }
+      ]
+    }
+  ],
+  "module": {
+    "package": "logical-lock",
+    "name": "Logical Lock",
+    "description": "Material 3 Expressive GPU lockscreen",
+    "icon": "lock",
+    "required": false,
+    "priority": 130,
+    "launchCommand": "logical-lock",
+    "postInstallCommand": "",
+    "preRemoveCommand": ""
+  }
+}

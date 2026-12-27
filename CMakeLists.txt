@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.20)
+project(logical-lock VERSION 1.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(GNUInstallDirs)
+include(CTest)
+
+option(LOGICAL_LOCK_DEV_STUB_PAM
+       "INSECURE: replace PAM with a hard-coded test password (development only)" OFF)
+
+find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
+pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(WAYLAND_EGL REQUIRED IMPORTED_TARGET wayland-egl)
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+pkg_check_modules(GLES REQUIRED IMPORTED_TARGET glesv2)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
+pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+
+if(LOGICAL_LOCK_DEV_STUB_PAM)
+    message(WARNING "logical-lock: INSECURE development build, PAM is replaced by a stub password")
+else()
+    find_path(PAM_INCLUDE_DIR security/pam_appl.h)
+    find_library(PAM_LIBRARY pam)
+    if(NOT PAM_INCLUDE_DIR OR NOT PAM_LIBRARY)
+        message(FATAL_ERROR "libpam headers not found. Install pam-devel (Fedora) "
+                            "or configure with -DLOGICAL_LOCK_DEV_STUB_PAM=ON for UI development only.")
+    endif()
+endif()
+
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+
+set(GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${GEN_DIR}")
+
+# Prefer the system wayland-protocols copy; fall back to a vendored XML in protocols/.
+set(LOCK_XML "")
+file(GLOB _SYS_XML "${WAYLAND_PROTOCOLS_DIR}/*/ext-session-lock/ext-session-lock-v1.xml")
+if(_SYS_XML)
+    list(GET _SYS_XML 0 LOCK_XML)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/protocols/ext-session-lock-v1.xml")
+    set(LOCK_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/ext-session-lock-v1.xml")
+else()
+    message(FATAL_ERROR "ext-session-lock-v1.xml not found (install wayland-protocols-devel)")
+endif()
+message(STATUS "ext-session-lock-v1: ${LOCK_XML}")
+
+add_custom_command(
+    OUTPUT "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
+           "${GEN_DIR}/ext-session-lock-v1-protocol.c"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${LOCK_XML}" "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${LOCK_XML}" "${GEN_DIR}/ext-session-lock-v1-protocol.c"
+    DEPENDS "${LOCK_XML}"
+    COMMENT "Generating ext-session-lock-v1 bindings")
+
+set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
+
+# Pure logic (no Wayland / GL): config, palette, springs, scene state machine, shapes.
+add_library(logical_lock_core STATIC
+    src/config.cpp
+    src/scene.cpp
+    src/shapes.cpp)
+target_include_directories(logical_lock_core PUBLIC src)
+target_compile_options(logical_lock_core PRIVATE ${WARN})
+
+add_executable(logical-lock
+    "${GEN_DIR}/ext-session-lock-v1-protocol.c"
+    "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
+    src/gl_util.cpp
+    src/text_raster.cpp
+    src/renderer.cpp
+    src/pam_auth.cpp
+    src/app.cpp
+    src/main.cpp)
+target_include_directories(logical-lock PRIVATE src "${GEN_DIR}")
+target_compile_options(logical-lock PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${WARN}>)
+target_link_libraries(logical-lock PRIVATE
+    logical_lock_core
+    PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_EGL PkgConfig::EGL PkgConfig::GLES
+    PkgConfig::XKBCOMMON PkgConfig::CAIRO PkgConfig::PANGOCAIRO PkgConfig::GDK_PIXBUF
+    Threads::Threads)
+if(LOGICAL_LOCK_DEV_STUB_PAM)
+    target_compile_definitions(logical-lock PRIVATE LOGICAL_LOCK_DEV_STUB_PAM=1)
+else()
+    target_include_directories(logical-lock PRIVATE "${PAM_INCLUDE_DIR}")
+    target_link_libraries(logical-lock PRIVATE "${PAM_LIBRARY}")
+endif()
+
+install(TARGETS logical-lock RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES data/40-logical-lock.json
+        DESTINATION /etc/logical-settings.d)
+install(FILES data/pam.d/logical-lock
+        DESTINATION /etc/pam.d)
+
+if(BUILD_TESTING)
+    add_executable(test_core tests/test_core.cpp)
+    target_compile_options(test_core PRIVATE ${WARN})
+    target_link_libraries(test_core PRIVATE logical_lock_core)
+    add_test(NAME test_core COMMAND test_core)
+endif()

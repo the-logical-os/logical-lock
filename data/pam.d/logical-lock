@@ -1,0 +1,4 @@
+#%PAM-1.0
+# PAM service used by logical-lock (Fedora). Equivalent to hyprlock/swaylock.
+auth       include      system-auth
+account    include      system-auth
