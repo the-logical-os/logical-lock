@@ -2,6 +2,7 @@
 #pragma once
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -246,11 +247,23 @@ private:
     size_t len = i_ - start;
     if (len == 0 || len > 128)
       return false;
-    std::string numBuf(s_.substr(start, len));
-    errno = 0;
-    char *end = nullptr;
-    double d = std::strtod(numBuf.c_str(), &end);
-    if (end != numBuf.c_str() + numBuf.size() || !std::isfinite(d))
+    // Locale-independent JSON number parsing (immune to LC_NUMERIC=ru_RU/de_DE comma).
+    double d = 0.0;
+    const char *beg = s_.data() + start;
+    const char *fin = beg + len;
+    auto [ptr, ec] = std::from_chars(beg, fin, d);
+    if (ec == std::errc::result_out_of_range) {
+      // Allow extreme exponent underflow (e.g. 1e-400) -> 0.0, reject overflow (1e500, -1e500).
+      std::string_view sv(beg, len);
+      size_t epos = sv.find_first_of("eE");
+      if (ptr == fin && epos != std::string_view::npos && epos + 1 < sv.size() &&
+          sv[epos + 1] == '-') {
+        out = 0.0;
+        return true;
+      }
+      return false;
+    }
+    if (ec != std::errc{} || ptr != fin || !std::isfinite(d))
       return false;
     out = d;
     return true;

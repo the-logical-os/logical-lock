@@ -1,4 +1,5 @@
 #include <cassert>
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -56,6 +57,14 @@ static void testJsonAndConfig() {
   CHECK(!parseJson("{\"a\":0x10}", j));
   CHECK(!parseJson("{\"a\":+1}", j));
   CHECK(!parseJson("{\"a\":1e500}", j));
+  CHECK(!parseJson("{\"a\":-1e500}", j));
+  CHECK(parseJson("{\"a\":1e-400}", j) && j.num("a", 1.0) == 0.0);
+  // Comma-decimal locale safety (ru_RU.UTF-8)
+  if (std::setlocale(LC_NUMERIC, "ru_RU.UTF-8")) {
+    CHECK(parseJson(R"({"x":1.25,"y":0.3})", j) && std::fabs(j.num("x", 0.0) - 1.25) < 1e-9 &&
+          std::fabs(j.num("y", 0.0) - 0.3) < 1e-9);
+    std::setlocale(LC_NUMERIC, "C");
+  }
   CHECK(!parseJson("{\"a\":\"raw\nnewline\"}", j));
   CHECK(!parseJson("{\"a\":\"\\x20\"}", j));
   std::string deepOpen(40, '['), deepClose(40, ']');

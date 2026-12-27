@@ -85,10 +85,11 @@ PangoLayout *makeLayout(cairo_t *cr, const std::string &text, const FontSpec &s)
     char varBuf[128];
     if (s.isSymbol) {
       float fill = std::clamp(std::isfinite(s.fill) ? s.fill : 0.f, 0.f, 1.f);
-      // Truncate FILL to 0.1 steps matching MaterialSymbol.qml.
-      fill = std::round(fill * 10.f) * 0.1f;
-      int symWt = 400 + int(std::round(200.f * fill));
-      std::snprintf(varBuf, sizeof varBuf, "FILL=%.1f,wght=%d,opsz=%.0f", fill, symWt, px);
+      // Truncate FILL to 0.1 steps matching MaterialSymbol.qml (locale-independent).
+      int fillTenths = std::clamp(int(std::round(fill * 10.f)), 0, 10);
+      int symWt = 400 + fillTenths * 20;
+      std::snprintf(varBuf, sizeof varBuf, "FILL=%d.%d,wght=%d,opsz=%d", fillTenths / 10,
+                    fillTenths % 10, symWt, int(std::round(px)));
       pango_font_description_set_variations(fd, varBuf);
     } else {
       std::string var = "wght=" + std::to_string(wt);
