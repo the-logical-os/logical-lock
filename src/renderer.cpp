@@ -693,10 +693,10 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   const float blockCy = 0.40f * Hf;
   float dateCy = 0.f;
 
-  if (cfg.clockStyle == ClockStyle::ExpressiveDial) {
+  if (cfg.clockStyle == ClockStyle::Cookie) {
 
   // 1. Hero-циферблат: плотный primaryContainer, без обводки
-  const float dialR = std::clamp(Hf * 0.138f * float(cfg.clockSize), 98.f * u, 180.f * u);
+  const float dialR = std::clamp(Hf * 0.138f, 98.f * u, 180.f * u);
   const float dPad = 24.f * scale;
   const float dqSize = (dialR + dPad) * 2.f;
   const float dqx = blockCx - dqSize * 0.5f;
@@ -732,10 +732,10 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   // Редакционная типографика внутри циферблата: onPrimaryContainer, без белого крика
   FontSpec cf;
   cf.family = cfg.clockFont;
-  cf.variable = cfg.variableAxes;
+  cf.variable = cfg.digital.variableAxes;
   cf.center = true;
-  cf.weight = cfg.clockWeight ? cfg.clockWeight : 600;
-  cf.width = cfg.clockWidth ? cfg.clockWidth : 96;
+  cf.weight = cfg.digital.fontWeight ? cfg.digital.fontWeight : 600;
+  cf.width = cfg.digital.fontWidth ? cfg.digital.fontWidth : 96;
   cf.round = 0;
   cf.lineSpacing = 0.82;
   cf.px = std::max(16.f, dialR * 0.56f);
@@ -751,7 +751,7 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   // 2. Дата: плотная тональная капсула secondaryContainer (weight 500, sentence case)
   FontSpec df;
   df.family = cfg.clockFont;
-  df.variable = cfg.variableAxes;
+  df.variable = cfg.digital.variableAxes;
   df.weight = 500;
   df.round = -1;
   df.px = std::max(11.f, 0.0145f * Hf);
@@ -767,41 +767,20 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
        pal.onSecondaryContainer, alpha, W, H, vao_);
 
   } else {
-    // Existing clock presets (stacked / side / tall) with M3 tonal date pill.
-    const float sz = float(cfg.clockSize);
     FontSpec cf;
     cf.family = cfg.clockFont;
-    cf.variable = cfg.variableAxes;
+    cf.variable = cfg.digital.variableAxes;
     cf.center = true;
     FontSpec ldf = cf;
     ldf.center = false;
     ldf.weight = 500;
     ldf.width = 0;
     ldf.round = -1;
-    float clockPx = 0.f, datePx = 0.0145f * Hf;
-    switch (cfg.clockStyle) {
-    case ClockStyle::StackedBold:
-      clockPx = 0.22f * Hf * sz;
-      cf.weight = cfg.clockWeight ? cfg.clockWeight : 800;
-      cf.width = cfg.clockWidth ? cfg.clockWidth : 110;
-      cf.lineSpacing = 0.78;
-      break;
-    case ClockStyle::CompactSide:
-      clockPx = 0.17f * Hf * sz;
-      cf.weight = cfg.clockWeight ? cfg.clockWeight : 700;
-      cf.width = cfg.clockWidth ? cfg.clockWidth : 100;
-      datePx = 0.020f * Hf;
-      ldf.weight = 600;
-      break;
-    case ClockStyle::TallCondensed:
-      clockPx = 0.34f * Hf * sz;
-      cf.weight = cfg.clockWeight ? cfg.clockWeight : 750;
-      cf.width = cfg.clockWidth ? cfg.clockWidth : 42;
-      break;
-    default:
-      break;
-    }
-    cf.round = cfg.clockRound;
+    float clockPx = cfg.digital.fontSize * u;
+    float datePx = 0.0145f * Hf;
+    cf.weight = cfg.digital.fontWeight;
+    cf.width = cfg.digital.fontWidth;
+    cf.round = cfg.digital.fontRoundness;
     cf.px = std::max(12.f, clockPx);
     cf.tabularDigits = true;
     ldf.px = std::max(10.f, datePx);
@@ -809,36 +788,25 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
     updateText(out.date, fi.dateText, ldf);
 
     Xform xf{blockCx, blockCy, S.clockScale(), S.clockOffsetY() * scale};
-    if (cfg.clockStyle == ClockStyle::CompactSide) {
-      float gap = 0.022f * Hf;
-      float totalW = out.clock.w + gap * 2.f + out.date.w;
-      float left = blockCx - totalW * 0.5f;
-      blit(pText_, out.clock, left, blockCy - out.clock.h * 0.5f, xf,
-           clockColor(pal, cfg.clockColorRole), alpha, W, H, vao_);
-      blit(pText_, out.date, left + out.clock.w + gap * 2.f,
-           blockCy - out.date.h * 0.5f, xf, pal.onSurfaceVariant, alpha, W, H,
-           vao_);
-    } else {
-      blit(pText_, out.clock, blockCx - out.clock.w * 0.5f,
-           blockCy - out.clock.h * 0.5f, xf,
-           clockColor(pal, cfg.clockColorRole), alpha, W, H, vao_);
-      float dateHh = out.date.h * 0.5f + 8.f * u;
-      float dateHw = out.date.w * 0.5f + 20.f * u;
-      dateCy = blockCy + out.clock.h * 0.5f + 18.f * u + dateHh;
-      drawSolidTonal(W, H, scale, alpha,blockCx, dateCy, dateHw, dateHh, dateHh,
-                withAlpha(pal.secondaryContainer, 1.f), Rgba{0, 0, 0, 0.16f},
-                10.f * u);
-      blit(pText_, out.date, blockCx - out.date.w * 0.5f,
-           dateCy - out.date.h * 0.5f, xf, pal.onSecondaryContainer, alpha, W,
-           H, vao_);
-    }
+    blit(pText_, out.clock, blockCx - out.clock.w * 0.5f,
+         blockCy - out.clock.h * 0.5f, xf,
+         clockColor(pal, cfg.clockColorRole), alpha, W, H, vao_);
+    float dateHh = out.date.h * 0.5f + 8.f * u;
+    float dateHw = out.date.w * 0.5f + 20.f * u;
+    dateCy = blockCy + out.clock.h * 0.5f + 18.f * u + dateHh;
+    drawSolidTonal(W, H, scale, alpha,blockCx, dateCy, dateHw, dateHh, dateHh,
+              withAlpha(pal.secondaryContainer, 1.f), Rgba{0, 0, 0, 0.16f},
+              10.f * u);
+    blit(pText_, out.date, blockCx - out.date.w * 0.5f,
+         dateCy - out.date.h * 0.5f, xf, pal.onSecondaryContainer, alpha, W,
+         H, vao_);
   }
 
   // Статус-бейдж появляется ТОЛЬКО при проверке или ошибке (никакого лишнего шума в покое)
   if (!fi.subBadgeText.empty()) {
     FontSpec bf;
     bf.family = cfg.clockFont;
-    bf.variable = cfg.variableAxes;
+    bf.variable = cfg.digital.variableAxes;
     bf.weight = 500;
     bf.round = -1;
     bf.px = std::max(10.f, 0.013f * Hf);
@@ -894,7 +862,7 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, int W, int 
 
   FontSpec appF;
   appF.family = cfg.clockFont;
-  appF.variable = cfg.variableAxes;
+  appF.variable = cfg.digital.variableAxes;
   appF.weight = 600;
   appF.round = -1;
   appF.px = std::clamp(0.0150f * Hf, 13.f * u, 20.f * u);
@@ -1023,7 +991,7 @@ void Renderer::drawPill(OutputGL &out, const FrameInfo &fi, int W, int H, float 
   // Спокойная M3 типографика: labelLarge (weight 500) и bodyMedium (weight 400)
   FontSpec labelF;
   labelF.family = cfg.clockFont;
-  labelF.variable = cfg.variableAxes;
+  labelF.variable = cfg.digital.variableAxes;
   labelF.weight = 500;
   labelF.round = -1;
   labelF.px = std::max(11.f, 0.014f * Hf);

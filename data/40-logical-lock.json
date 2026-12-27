@@ -19,55 +19,137 @@
       "id": "logical-lock.clock",
       "page": "lockscreen",
       "title": "Clock",
-      "description": "Layout, typography and color of the lockscreen clock",
+      "description": "Cookie or digital lockscreen clock style, hands, dial marks and quote",
       "icon": "schedule",
       "priority": 10,
       "config": "lock",
       "items": [
         {
           "type": "choose",
-          "style": "chips",
+          "style": "segmented",
           "key": "clock.style",
-          "label": "Clock layout",
-          "default": "expressive_dial",
+          "label": "Clock style",
+          "default": "cookie",
           "options": [
-            { "label": "Expressive Dial", "icon": "schedule", "value": "expressive_dial" },
-            { "label": "Stacked Bold", "icon": "view_agenda", "value": "stacked" },
-            { "label": "Compact Side", "icon": "view_sidebar", "value": "side" },
-            { "label": "Tall Condensed", "icon": "format_line_spacing", "value": "tall" }
+            { "label": "Cookie", "icon": "cookie", "value": "cookie" },
+            { "label": "Digital", "icon": "schedule", "value": "digital" }
+          ]
+        },
+        { "type": "toggle", "key": "clock.centerClock", "label": "Center clock", "icon": "center_focus_weak", "default": true },
+        { "type": "toggle", "key": "clock.showLockedText", "label": "Show \"Locked\" badge", "icon": "lock", "default": true },
+        { "type": "toggle", "key": "clock.hour24", "label": "24-hour time", "icon": "schedule", "default": true },
+        { "type": "toggle", "key": "clock.secondPrecision", "label": "Show seconds", "icon": "timer", "default": false },
+        {
+          "type": "subsection",
+          "label": "Cookie clock",
+          "visibleWhen": "clock.style == 'cookie'",
+          "items": [
+            { "type": "stepper", "key": "clock.cookie.sides", "label": "Sides", "min": 0, "max": 40, "step": 1, "integer": true, "default": 14 },
+            { "type": "toggle", "key": "clock.cookie.useSineCookie", "label": "Sine wave outline", "icon": "airwave", "default": false },
+            { "type": "toggle", "key": "clock.cookie.constantlyRotate", "label": "Constantly rotate", "description": "Continuous animation disables zero-wakeup idle", "icon": "autoplay", "default": false },
+            {
+              "type": "choose",
+              "style": "chips",
+              "key": "clock.cookie.dialNumberStyle",
+              "label": "Dial marks",
+              "default": "full",
+              "options": [
+                { "label": "None", "value": "none" },
+                { "label": "Dots", "value": "dots" },
+                { "label": "Full", "value": "full" },
+                { "label": "Numbers", "value": "numbers" }
+              ]
+            },
+            { "type": "toggle", "key": "clock.cookie.timeIndicators", "label": "Digits in the middle", "default": true, "enabledWhen": "clock.cookie.dialNumberStyle != 'numbers'" },
+            { "type": "toggle", "key": "clock.cookie.hourMarks", "label": "Inner hour ring", "default": false, "enabledWhen": "clock.cookie.dialNumberStyle == 'dots' || clock.cookie.dialNumberStyle == 'full'" },
+            {
+              "type": "choose",
+              "style": "chips",
+              "key": "clock.cookie.hourHandStyle",
+              "label": "Hour hand",
+              "default": "fill",
+              "options": [
+                { "label": "Fill", "value": "fill" },
+                { "label": "Hollow", "value": "hollow" },
+                { "label": "Classic", "value": "classic" },
+                { "label": "Hide", "value": "hide" }
+              ]
+            },
+            {
+              "type": "choose",
+              "style": "chips",
+              "key": "clock.cookie.minuteHandStyle",
+              "label": "Minute hand",
+              "default": "medium",
+              "options": [
+                { "label": "Medium", "value": "medium" },
+                { "label": "Bold", "value": "bold" },
+                { "label": "Thin", "value": "thin" },
+                { "label": "Classic", "value": "classic" },
+                { "label": "Hide", "value": "hide" }
+              ]
+            },
+            {
+              "type": "choose",
+              "style": "chips",
+              "key": "clock.cookie.secondHandStyle",
+              "label": "Second hand",
+              "default": "dot",
+              "options": [
+                { "label": "Dot", "value": "dot" },
+                { "label": "Line", "value": "line" },
+                { "label": "Classic", "value": "classic" },
+                { "label": "Hide", "value": "hide" }
+              ]
+            },
+            {
+              "type": "choose",
+              "style": "chips",
+              "key": "clock.cookie.dateStyle",
+              "label": "Date style",
+              "default": "bubble",
+              "options": [
+                { "label": "Bubble", "value": "bubble" },
+                { "label": "Rectangle", "value": "rect" },
+                { "label": "Border", "value": "border" },
+                { "label": "Hide", "value": "hide" }
+              ]
+            }
           ]
         },
         {
-          "type": "choose",
-          "style": "chips",
-          "key": "clock.color",
-          "label": "Clock color role",
-          "default": "primary",
-          "options": [
-            { "label": "Primary", "icon": "palette", "value": "primary" },
-            { "label": "On surface", "icon": "contrast", "value": "on_surface" },
-            { "label": "Secondary", "icon": "colorize", "value": "secondary" },
-            { "label": "Tertiary", "icon": "brush", "value": "tertiary" }
+          "type": "subsection",
+          "label": "Digital clock",
+          "visibleWhen": "clock.style == 'digital'",
+          "items": [
+            { "type": "toggle", "key": "clock.digital.vertical", "label": "Vertical layout", "default": false },
+            { "type": "toggle", "key": "clock.digital.showDate", "label": "Show date", "default": true },
+            { "type": "toggle", "key": "clock.digital.animateChange", "label": "Animate time change", "default": true },
+            { "type": "input", "key": "clock.digital.font.family", "label": "Font family", "placeholder": "Google Sans Flex", "default": "Google Sans Flex" },
+            { "type": "slider", "key": "clock.digital.font.size", "label": "Font size", "min": 40, "max": 300, "step": 2, "integer": true, "unit": "px", "default": 90 },
+            { "type": "toggle", "key": "clock.digital.variableAxes", "label": "Variable font axes", "default": true },
+            { "type": "slider", "key": "clock.digital.font.weight", "label": "Weight (wght)", "min": 100, "max": 1000, "step": 25, "integer": true, "default": 350, "enabledWhen": "clock.digital.variableAxes" },
+            { "type": "slider", "key": "clock.digital.font.width", "label": "Width (wdth)", "min": 25, "max": 150, "step": 5, "integer": true, "default": 100, "enabledWhen": "clock.digital.variableAxes" },
+            { "type": "slider", "key": "clock.digital.font.roundness", "label": "Roundness (ROND)", "min": 0, "max": 100, "step": 5, "integer": true, "default": 0, "enabledWhen": "clock.digital.variableAxes" }
           ]
         },
-        { "type": "toggle", "key": "clock.hour24", "label": "24-hour time", "icon": "schedule", "default": true },
-        { "type": "input", "key": "clock.font", "label": "Clock font family", "description": "Any installed font; variable fonts such as Google Sans Flex unlock the axes below", "placeholder": "Google Sans Flex", "default": "Google Sans Flex" },
-        { "type": "slider", "key": "clock.size", "label": "Clock size", "icon": "format_size", "min": 40, "max": 200, "step": 5, "scale": 100, "integer": true, "unit": "%", "default": 1.0 },
-        { "type": "toggle", "key": "clock.variableAxes", "label": "Variable font axes", "description": "Apply weight, width and roundness axes when the font supports them", "icon": "tune", "default": true },
-        { "type": "slider", "key": "clock.weight", "label": "Weight (wght)", "description": "0 uses the layout's default", "icon": "format_bold", "min": 0, "max": 1000, "step": 50, "integer": true, "default": 0, "enabledWhen": "clock.variableAxes" },
-        { "type": "slider", "key": "clock.width", "label": "Width (wdth)", "description": "0 uses the layout's default", "icon": "width", "min": 0, "max": 150, "step": 5, "integer": true, "default": 0, "enabledWhen": "clock.variableAxes" },
-        { "type": "slider", "key": "clock.round", "label": "Roundness (ROND)", "icon": "rounded_corner", "min": 0, "max": 100, "step": 10, "integer": true, "unit": "%", "default": 100, "enabledWhen": "clock.variableAxes" }
+        { "type": "toggle", "key": "clock.quote.enable", "label": "Show quote", "icon": "format_quote", "default": false },
+        { "type": "input", "key": "clock.quote.text", "label": "Quote text", "placeholder": "Optional message", "default": "", "enabledWhen": "clock.quote.enable" }
       ]
     },
     {
-      "id": "logical-lock.animation",
+      "id": "logical-lock.background",
       "page": "lockscreen",
-      "title": "Animation",
-      "description": "Spring motion and wallpaper blur",
-      "icon": "animation",
+      "title": "Background & Motion",
+      "description": "Dual-Kawase wallpaper blur, zoom, veil and spring feel",
+      "icon": "blur_on",
       "priority": 20,
       "config": "lock",
       "items": [
+        { "type": "toggle", "key": "background.blur.enable", "label": "Blur wallpaper when locked", "icon": "blur_on", "default": true },
+        { "type": "slider", "key": "background.blur.radius", "label": "Blur radius", "icon": "blur_on", "min": 0, "max": 100, "step": 1, "integer": true, "default": 100, "enabledWhen": "background.blur.enable" },
+        { "type": "slider", "key": "background.blur.extraZoom", "label": "Extra wallpaper zoom", "icon": "loupe", "min": 100, "max": 150, "step": 2, "scale": 100, "integer": true, "unit": "%", "default": 1.1 },
+        { "type": "slider", "key": "background.veilOpacity", "label": "Surface veil opacity", "icon": "contrast", "min": 0, "max": 90, "step": 1, "scale": 100, "integer": true, "unit": "%", "default": 0.3 },
         {
           "type": "choose",
           "style": "segmented",
@@ -81,38 +163,36 @@
           ]
         },
         { "type": "slider", "key": "animation.speed", "label": "Speed multiplier", "icon": "speed", "min": 25, "max": 300, "step": 5, "scale": 100, "integer": true, "unit": "%", "default": 1.0 },
-        { "type": "toggle", "key": "animation.bouncy", "label": "Spring bounciness", "description": "Off switches spatial springs to critical damping (no overshoot)", "icon": "sports_basketball", "default": true },
-        { "type": "toggle", "key": "animation.blur", "label": "Animate wallpaper blur", "description": "Off shows the blurred wallpaper immediately", "icon": "blur_on", "default": true },
-        { "type": "slider", "key": "background.blur", "label": "Wallpaper blur", "description": "Subtle blur keeps the wallpaper recognizable", "icon": "blur_on", "min": 0, "max": 100, "step": 1, "scale": 100, "integer": true, "unit": "%", "default": 0.10 },
-        { "type": "slider", "key": "background.scrim", "label": "Legibility scrim", "icon": "contrast", "min": 0, "max": 100, "step": 1, "scale": 100, "integer": true, "unit": "%", "default": 0.16 }
+        { "type": "toggle", "key": "animation.bouncy", "label": "Spring bounciness", "icon": "sports_basketball", "default": true },
+        { "type": "toggle", "key": "animation.blur", "label": "Animate wallpaper blur", "icon": "animation", "default": true }
       ]
     },
     {
       "id": "logical-lock.input",
       "page": "lockscreen",
-      "title": "Password field",
-      "description": "Shape-morphing input feedback",
-      "icon": "password",
+      "title": "Input & Security",
+      "description": "Password shape characters, timeout and power guards",
+      "icon": "security",
       "priority": 30,
       "config": "lock",
       "items": [
-        { "type": "toggle", "key": "input.morph", "label": "Expressive morphing shapes", "description": "Off falls back to simple dots", "icon": "interests", "default": true },
-        { "type": "slider", "key": "input.idleTimeout", "label": "Collapse after inactivity", "icon": "timer", "min": 2, "max": 60, "step": 1, "integer": true, "unit": "s", "default": 12 },
-        { "type": "toggle", "key": "status.show", "label": "Status row", "description": "Keyboard layout, Caps Lock and battery", "icon": "info", "default": true }
+        { "type": "toggle", "key": "input.materialShapeChars", "label": "Material shape password characters", "description": "Off uses simple dots", "icon": "shapes", "default": true },
+        { "type": "slider", "key": "input.idleTimeout", "label": "Clear password after inactivity", "icon": "timer", "min": 2, "max": 60, "step": 1, "integer": true, "unit": "s", "default": 10 },
+        { "type": "toggle", "key": "security.requirePasswordToPower", "label": "Require password to power off / reboot", "icon": "settings_power", "default": false },
+        { "type": "toggle", "key": "power.show", "label": "Show power buttons", "icon": "power_settings_new", "default": true }
       ]
     },
     {
       "id": "logical-lock.notifications",
       "page": "lockscreen",
-      "title": "Notifications & power",
-      "description": "Redacted notification cards and bottom power actions",
+      "title": "Notifications",
+      "description": "Optional redacted notification groups (hidden by default to match ii/)",
       "icon": "notifications",
       "priority": 40,
       "config": "lock",
       "items": [
-        { "type": "toggle", "key": "notifications.show", "label": "Show redacted notifications", "description": "App name, icon and count only; message text is never displayed", "icon": "notifications", "default": true },
-        { "type": "slider", "key": "notifications.maxCount", "label": "Maximum notification groups", "icon": "format_list_numbered", "min": 0, "max": 6, "step": 1, "integer": true, "default": 3 },
-        { "type": "toggle", "key": "power.show", "label": "Show power buttons", "description": "Sleep, reboot and power off actions in the bottom dock", "icon": "power_settings_new", "default": true }
+        { "type": "toggle", "key": "notifications.show", "label": "Show redacted notifications", "description": "App name, icon and count only; message text is never displayed", "icon": "notifications", "default": false },
+        { "type": "slider", "key": "notifications.maxCount", "label": "Maximum notification groups", "icon": "format_list_numbered", "min": 0, "max": 6, "step": 1, "integer": true, "default": 3, "enabledWhen": "notifications.show" }
       ]
     }
   ],

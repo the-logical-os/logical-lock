@@ -744,11 +744,7 @@ FrameInfo App::makeFrameInfo() {
   char hh[8], mm[8], date[96];
   strftime(hh, sizeof hh, cfg_.hour24 ? "%H" : "%I", &lt);
   strftime(mm, sizeof mm, "%M", &lt);
-  if (cfg_.clockStyle == ClockStyle::CompactSide) {
-    fi.clockText = std::string(hh) + ":" + mm;
-    strftime(date, sizeof date, "%A\n%B ", &lt);
-    std::snprintf(date + strlen(date), sizeof date - strlen(date), "%d", lt.tm_mday);
-  } else if (cfg_.clockStyle == ClockStyle::StackedBold) {
+  if (cfg_.clockStyle == ClockStyle::Digital && cfg_.digital.vertical) {
     fi.clockText = std::string(hh) + "\n" + mm;
     strftime(date, sizeof date, "%A, %B ", &lt);
     std::snprintf(date + strlen(date), sizeof date - strlen(date), "%d", lt.tm_mday);
