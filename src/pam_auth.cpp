@@ -173,7 +173,7 @@ struct ConvData {
 };
 
 int conversation(int n, const pam_message **msg, pam_response **resp, void *appdata) {
-  if (n <= 0 || !msg || !resp || !appdata)
+  if (n <= 0 || n > 64 || !msg || !resp || !appdata)
     return PAM_CONV_ERR;
   auto *cd = static_cast<ConvData *>(appdata);
   auto *replies = static_cast<pam_response *>(calloc(size_t(n), sizeof(pam_response)));

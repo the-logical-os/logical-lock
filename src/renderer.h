@@ -88,8 +88,9 @@ struct OutputGL {
   TextTex sleepIcon, powerIcon, rebootIcon;
 
   // Optional notification textures
-  TextTex notifFallback, notifMore, notifCount;
-  TextTex notifApp[kMaxNotifs], notifMeta[kMaxNotifs], notifMono[kMaxNotifs];
+  TextTex notifFallback, notifMore;
+  TextTex notifApp[kMaxNotifs], notifMeta[kMaxNotifs], notifMono[kMaxNotifs],
+      notifCount[kMaxNotifs];
   IconTex notifIcon[kMaxNotifs];
 
   void destroy();

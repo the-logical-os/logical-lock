@@ -698,7 +698,7 @@ void OutputGL::destroy() {
        {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dayBubble, &monthBubble,
         &rectDate, &quoteIcon, &quoteText, &lockIcon, &lockText, &userIcon, &userText, &kbIcon,
         &kbText, &capsBadge, &fpIcon, &placeholderText, &confirmIcon, &batIcon, &batText,
-        &sleepIcon, &powerIcon, &rebootIcon, &notifFallback, &notifMore, &notifCount}) {
+        &sleepIcon, &powerIcon, &rebootIcon, &notifFallback, &notifMore}) {
     deleteTex(*t);
   }
   for (auto &t : bigNum)
@@ -709,6 +709,7 @@ void OutputGL::destroy() {
     deleteTex(notifApp[i]);
     deleteTex(notifMeta[i]);
     deleteTex(notifMono[i]);
+    deleteTex(notifCount[i]);
     deleteIcon(notifIcon[i]);
   }
 }
@@ -1867,13 +1868,13 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
 
     if (g.count > 1) {
       std::string cnt = g.count > 9 ? "9+" : std::to_string(g.count);
-      updateText(out.notifCount, cnt, badgeF);
+      updateText(out.notifCount[i], cnt, badgeF);
       float bCx = iconCx + iconR * 0.80f, bCy = cardCy - iconR * 0.80f, bR = 9.5f * u;
       drawRRect(W, H, bCx, bCy, bR, bR, bR, ac.colPrimary, {0, 0, 0, 0}, 0.f, 0.f, 0.f,
                 {0, 0, 0, 0}, 0.f, alpha);
       Xform bxf{bCx, bCy, 1.f, 0.f};
-      blitText(pText_, out.notifCount, bCx - float(out.notifCount.w) * 0.5f,
-               bCy - float(out.notifCount.h) * 0.5f, bxf, ac.colOnPrimary, alpha, W, H);
+      blitText(pText_, out.notifCount[i], bCx - float(out.notifCount[i].w) * 0.5f,
+               bCy - float(out.notifCount[i].h) * 0.5f, bxf, ac.colOnPrimary, alpha, W, H);
     }
   }
 

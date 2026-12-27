@@ -843,6 +843,8 @@ void App::onPointerButton(uint32_t serial, uint32_t time, uint32_t button, uint3
     if (was == DockHit::Confirm) {
       if (!pw_.empty())
         submitPassword();
+      else
+        scene_->touch(now);
     } else if (was == DockHit::Password) {
       scene_->touch(now);
     } else if (was == DockHit::Sleep) {
@@ -1285,6 +1287,7 @@ void App::doUnlock() {
   if (!lock_)
     return;
   LLOG("unlocking (unlock_and_destroy)");
+  disarmRepeat();
   wipePassword();
   ext_session_lock_v1_unlock_and_destroy(lock_);
   lock_ = nullptr;
@@ -1623,7 +1626,8 @@ int App::run() {
     }
     if (idxRep >= 0 && r > 0 && (fds[idxRep].revents & POLLIN)) {
       uint64_t n = 0;
-      if (read(repeatFd_, &n, sizeof n) > 0 && repeatCode_ && xkbState_)
+      if (read(repeatFd_, &n, sizeof n) > 0 && repeatCode_ && xkbState_ && scene_ &&
+          !scene_->unlocking())
         handleKeySym(repeatCode_, true);
     }
     if (idxIno >= 0 && r > 0 && (fds[idxIno].revents & POLLIN))
