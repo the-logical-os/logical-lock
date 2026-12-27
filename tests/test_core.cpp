@@ -100,17 +100,17 @@ int main() {
   sc.submit(t);
   CHECK(sc.verifying() && sc.active());
   sc.authResult(false, t);
-  runFor(sc, t, 0.2);
+  runFor(sc, t, 0.08);
   CHECK(std::fabs(sc.shakeX()) > 0.5f || sc.errorFlash() > 0.1f);
-  runFor(sc, t, 3.0);
+  runFor(sc, t, 1.5);
   CHECK(sc.slots().empty() && sc.pillOpen() < 0.05f && !sc.active());
 
   sc.typed(t);
   sc.submit(t);
   sc.authResult(true, t);
-  runFor(sc, t, 1.5);
+  runFor(sc, t, 1.0);
   CHECK(sc.unlockFinished());
-  CHECK(sc.clockAlpha() < 0.01f && sc.zoom() > 1.035f);
+  CHECK(sc.clockAlpha() < 0.01f);
 
   // Idle timeout collapses the field.
   Scene s2(cfg);

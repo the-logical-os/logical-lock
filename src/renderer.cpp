@@ -1110,26 +1110,19 @@ void Renderer::drawPill(OutputGL &out, const FrameInfo &fi, int W, int H, float 
   float ua[kMax * 4] = {}, ub[kMax * 4] = {}, uc[kMax * 4] = {};
   int n = 0;
   size_t start = slots.size() > size_t(kMax) ? slots.size() - kMax : 0;
-  bool ver = S.verifying();
-  int liveI = 0;
   float qx = passCx - passW * 0.5f, qy = dockCy - innerHh, qw = passW, qh = innerHh * 2.f;
   for (size_t i = start; i < slots.size() && n < kMax; ++i, ++n) {
-    const CharSlot &sl = slots[i];
-    float wave = ver ? std::sin(S.wavePhase() - 0.8f * float(liveI)) : 0.f;
-    ++liveI;
-    float size = Scene::kShapeSize * u * std::max(sl.pop.x, 0.f) *
-                 (1.f + (S.profile().morph ? 0.16f : 0.08f) * wave);
-    float morph = sl.morph.x - (ver && S.profile().morph ? 0.55f * (0.5f + 0.5f * wave) : 0.f);
-    float rot = sl.rot.x + (ver && S.profile().morph ? 0.35f * wave : 0.f);
-    ua[n * 4 + 0] = qw * 0.5f + sl.x.x * u;
+    const PasswordCharSlot &sl = slots[i];
+    float size = sl.size.val * u * std::max(sl.scale.val, 0.f);
+    ua[n * 4 + 0] = 10.f * u + float(i - start) * 20.f * u;
     ua[n * 4 + 1] = qh * 0.5f;
     ua[n * 4 + 2] = size;
-    ua[n * 4 + 3] = rot;
-    ub[n * 4 + 0] = float(sl.popShape);
-    ub[n * 4 + 1] = float(sl.settleShape);
-    ub[n * 4 + 2] = morph;
-    ub[n * 4 + 3] = std::clamp(sl.pop.x * 2.f, 0.f, 1.f);
-    uc[n * 4 + 0] = std::clamp(sl.err.x, 0.f, 1.f);
+    ua[n * 4 + 3] = 0.f;
+    ub[n * 4 + 0] = float(sl.shape);
+    ub[n * 4 + 1] = float(sl.shape);
+    ub[n * 4 + 2] = 0.f;
+    ub[n * 4 + 3] = std::clamp(sl.opacity.val, 0.f, 1.f);
+    uc[n * 4 + 0] = std::clamp(sl.colorT.val, 0.f, 1.f);
   }
   glUseProgram(pShapes_);
   glUniform1i(glGetUniformLocation(pShapes_, "uN"), n);

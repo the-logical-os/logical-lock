@@ -5,111 +5,253 @@
 
 namespace llock {
 
+void TextChangeAnim::init(const std::string &t) {
+  currentText = t;
+  pendingText.clear();
+  phase = 0;
+  elapsed = 0.f;
+  offsetY = 0.f;
+  opacity = 1.f;
+}
+
+void TextChangeAnim::set(const std::string &next, bool animate) {
+  if (phase == 0 && next == currentText)
+    return;
+  if (phase == 1 && next == pendingText)
+    return;
+  if (phase == 2 && next == currentText)
+    return;
+  if (!animate || currentText.empty()) {
+    init(next);
+    return;
+  }
+  pendingText = next;
+  phase = 1;
+  elapsed = 0.f;
+}
+
+void TextChangeAnim::advance(float dt) {
+  if (phase == 0 || !std::isfinite(dt) || dt <= 0.f)
+    return;
+  constexpr float kHalfSec = 0.150f;
+  constexpr float kDist = 6.f;
+  elapsed += std::min(dt, 0.05f);
+  if (phase == 1) {
+    if (elapsed >= kHalfSec) {
+      currentText = std::move(pendingText);
+      pendingText.clear();
+      phase = 2;
+      elapsed = 0.f;
+      offsetY = kDist;
+      opacity = 0.f;
+    } else {
+      float e = evalCurve(CurveId::InSine, elapsed / kHalfSec);
+      offsetY = -kDist * e;
+      opacity = 1.f - e;
+    }
+  } else if (phase == 2) {
+    if (elapsed >= kHalfSec) {
+      phase = 0;
+      elapsed = 0.f;
+      offsetY = 0.f;
+      opacity = 1.f;
+    } else {
+      float e = evalCurve(CurveId::OutSine, elapsed / kHalfSec);
+      offsetY = kDist * (1.f - e);
+      opacity = e;
+    }
+  }
+}
+
 Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cfg)) {
-  const auto &m = profile_;
-  lockT_.configure(motion::effectsSlow, false, m);
-  clockIn_.configure(motion::spatialDefault, true, m);
-  clockA_.configure(motion::effectsDefault, false, m);
-  pillOpen_.configure(motion::spatialFast, true, m);
-  pillWidth_.configure(motion::spatialDefault, true, m);
-  pillWidth_.snap(44.f);
-  glow_.configure(motion::effectsDefault, false, m);
-  flash_.configure(motion::effectsSlow, false, m);
-  unlockT_.configure(motion::effectsFast, false, m);
-  // Shake: deliberately under-damped (a visible horizontal wobble).
-  shake_.k = 900.f;
-  shake_.c = 2.f * (m.spatialOvershoot ? 0.16f : 0.5f) * std::sqrt(900.f);
+  toolbarScale_.snap(0.9f);
+  toolbarOpacity_.snap(0.f);
+  blurT_.snap(0.f);
+  zoomT_.snap(0.f);
+  clockOpacity_.snap(0.f);
+  scrollX_.snap(0.f);
+  cursorX_.snap(0.f);
+  hourAngleDeg_.snap(-90.f);
+  minuteAngleDeg_.snap(-90.f);
   for (auto &b : buttons_) {
-    b.hover.configure(motion::effectsFast, false, m);
-    b.press.configure(motion::spatialFast, false, m);
+    b.hover.snap(0.f);
+    b.press.snap(0.f);
+    b.toggled.snap(0.f);
+    b.ripple.radiusT.snap(0.f);
+    b.ripple.opacity.snap(0.f);
   }
+  buttons_[int(DockButton::Confirm)].toggled.snap(1.f);
+  layoutAnim_.init("");
 }
 
-void Scene::setHover(DockButton b, bool on) {
-  buttons_[int(b)].hover.target = on ? 1.f : 0.f;
-}
-
-void Scene::setPressed(DockButton b, bool on) {
-  buttons_[int(b)].press.target = on ? 1.f : 0.f;
-}
-
-void Scene::resetPointers() {
-  for (auto &b : buttons_) {
-    b.hover.target = 0.f;
-    b.press.target = 0.f;
-  }
+void Scene::applyConfig(const LockConfig &cfg) {
+  cfg_ = cfg;
+  profile_ = MotionProfile::from(cfg);
+  if (!cfg_.cookie.constantlyRotate)
+    cookieRotationDeg_ = 0.f;
 }
 
 void Scene::start(double now) {
   started_ = true;
-  last_ = now;
-  lastInput_ = now;
-  lockT_.target = 1.f;
-  clockStartAt_ = now + 0.06;
-  if (!profile_.animateBlur)
-    lockT_.snap(1.f);
+  last_ = std::isfinite(now) ? now : 0.0;
+  lastInput_ = last_;
+  unlocking_ = false;
+  verifying_ = false;
+  unlockFailed_ = false;
+  targetAction_ = TargetAction::Unlock;
+  syncToggleTweens();
+
+  toolbarScale_.startFromTo(0.9f, 1.0f, 0.500f, spatialCurve(CurveId::ExpressiveFastSpatial));
+  toolbarOpacity_.startFromTo(0.f, 1.0f, 0.200f, CurveId::ExpressiveEffects);
+  clockOpacity_.startFromTo(0.f, 1.0f, 0.200f, CurveId::ExpressiveEffects);
+  if (profile_.animateBlur && cfg_.blurEnable) {
+    blurT_.startFromTo(0.f, 1.0f, 0.400f, CurveId::ExpressiveEffects);
+    zoomT_.startFromTo(0.f, 1.0f, 0.400f, spatialCurve(CurveId::ExpressiveDefaultSpatial));
+  } else {
+    blurT_.snap(cfg_.blurEnable ? 1.f : 0.f);
+    zoomT_.snap(cfg_.blurEnable ? 1.f : 0.f);
+  }
+}
+
+void Scene::touch(double now) {
+  if (std::isfinite(now))
+    lastInput_ = now;
+}
+
+void Scene::setClockTime(int hour, int minute) {
+  int h = ((hour % 12) + 12) % 12;
+  int m = ((minute % 60) + 60) % 60;
+  float targetM = -90.f + 6.f * float(m);
+  float targetH = -90.f + 30.f * (float(h) + float(m) / 60.f);
+  if (!clockInit_) {
+    clockInit_ = true;
+    hourAngleDeg_.snap(targetH);
+    minuteAngleDeg_.snap(targetM);
+    return;
+  }
+  auto clockwiseDelta = [](float cur, float target) {
+    float curMod = std::fmod(cur, 360.f);
+    float tgtMod = std::fmod(target, 360.f);
+    float d = tgtMod - curMod;
+    while (d < 0.f)
+      d += 360.f;
+    while (d >= 360.f)
+      d -= 360.f;
+    return d;
+  };
+  float dm = clockwiseDelta(minuteAngleDeg_.val, targetM);
+  float dh = clockwiseDelta(hourAngleDeg_.val, targetH);
+  if (dm > 0.05f)
+    minuteAngleDeg_.animateTo(minuteAngleDeg_.val + dm, 0.300f, CurveId::Emphasized);
+  if (dh > 0.05f)
+    hourAngleDeg_.animateTo(hourAngleDeg_.val + dh, 0.300f, CurveId::Emphasized);
+}
+
+void Scene::setLayoutCode(const std::string &code) {
+  layoutAnim_.set(code, started_ && !unlocking_);
+}
+
+void Scene::setCtrlHeld(bool held) { ctrlHeld_ = held; }
+
+void Scene::syncToggleTweens() {
+  buttons_[int(DockButton::Confirm)].toggled.animateTo(1.f, 0.200f, CurveId::ExpressiveEffects);
+  buttons_[int(DockButton::Sleep)].toggled.animateTo(0.f, 0.200f, CurveId::ExpressiveEffects);
+  buttons_[int(DockButton::Poweroff)].toggled.animateTo(
+      targetAction_ == TargetAction::Poweroff ? 1.f : 0.f, 0.200f, CurveId::ExpressiveEffects);
+  buttons_[int(DockButton::Reboot)].toggled.animateTo(
+      targetAction_ == TargetAction::Reboot ? 1.f : 0.f, 0.200f, CurveId::ExpressiveEffects);
+}
+
+void Scene::setTargetAction(TargetAction action, double now) {
+  touch(now);
+  targetAction_ = action;
+  syncToggleTweens();
+}
+
+void Scene::toggleTargetAction(TargetAction action, double now) {
+  touch(now);
+  if (targetAction_ == action)
+    targetAction_ = TargetAction::Unlock;
+  else
+    targetAction_ = action;
+  syncToggleTweens();
+}
+
+void Scene::setHover(DockButton b, bool on) {
+  if (int(b) < 0 || int(b) >= int(DockButton::Count))
+    return;
+  buttons_[int(b)].hover.animateTo(on ? 1.f : 0.f, 0.200f, CurveId::ExpressiveEffects);
+}
+
+void Scene::setPressed(DockButton b, bool on) {
+  if (int(b) < 0 || int(b) >= int(DockButton::Count))
+    return;
+  buttons_[int(b)].press.animateTo(on ? 1.f : 0.f, 0.120f, CurveId::ExpressiveEffects);
+}
+
+void Scene::startRipple(DockButton b, float normX, float normY) {
+  if (int(b) < 0 || int(b) >= int(DockButton::Count))
+    return;
+  auto &rp = buttons_[int(b)].ripple;
+  rp.active = true;
+  rp.x = std::clamp(std::isfinite(normX) ? normX : 0.f, -1.f, 1.f);
+  rp.y = std::clamp(std::isfinite(normY) ? normY : 0.f, -1.f, 1.f);
+  rp.radiusT.startFromTo(0.f, 1.f, 0.600f, CurveId::StandardDecel);
+  rp.opacity.snap(1.f);
+}
+
+void Scene::endRipple(DockButton b) {
+  if (int(b) < 0 || int(b) >= int(DockButton::Count))
+    return;
+  auto &rp = buttons_[int(b)].ripple;
+  if (rp.active)
+    rp.opacity.animateTo(0.f, 0.400f, CurveId::StandardDecel);
+}
+
+void Scene::resetPointers() {
+  for (int i = 0; i < int(DockButton::Count); ++i) {
+    buttons_[i].hover.animateTo(0.f, 0.200f, CurveId::ExpressiveEffects);
+    buttons_[i].press.animateTo(0.f, 0.120f, CurveId::ExpressiveEffects);
+    endRipple(DockButton(i));
+  }
 }
 
 int Scene::liveCount() const {
   int n = 0;
-  for (auto &s : slots_)
+  for (const auto &s : slots_)
     if (!s.dying)
       ++n;
   return n;
 }
 
-void Scene::relayout() {
+void Scene::updateScrollAndCursor() {
   int n = liveCount();
-  float step = kShapeStep;
-  float maxInner = kPillMaxWidth - 2.f * kPillPad;
-  if (n * step > maxInner)
-    step = maxInner / float(n);
-  int i = 0;
-  for (auto &s : slots_) {
-    if (s.dying)
-      continue;
-    s.x.target = (float(i) - float(n - 1) * 0.5f) * step;
-    ++i;
-  }
-  float w = std::max(2.f * kPillPad + float(std::max(n, 1)) * step, 2.f * kPillPad + kShapeStep);
-  pillWidth_.target = pillOpen_.target > 0.5f ? std::min(w, kPillMaxWidth) : 44.f;
+  float contentW = float(n) * kCharSize;
+  float targetScroll = std::max(0.f, contentW - kPasswordBoxInnerW);
+  float targetCursor = float(n) * kCharSize;
+  scrollX_.animateTo(targetScroll, 0.400f, CurveId::EmphasizedDecel);
+  cursorX_.animateTo(targetCursor, 0.400f, CurveId::EmphasizedDecel);
 }
 
 void Scene::typed(double now) {
   if (unlocking_ || verifying_)
     return;
   touch(now);
-  closeAt_ = -1;
-  if (liveCount() >= kMaxVisible) { // buffer keeps growing; visuals saturate
+  unlockFailed_ = false;
+  if (liveCount() >= kMaxVisible) {
     ++overflow_;
     return;
   }
-  CharSlot s;
-  const auto &m = profile_;
+  PasswordCharSlot s;
   int idx = nextIndex_++;
   s.index = idx;
-  s.popShape = popShapeForIndex(idx);
-  s.settleShape = settleShapeForIndex(idx);
-  if (!m.morph) {
-    s.popShape = s.settleShape = ShapeCircle;
-  }
-  s.pop.configure(motion::spatialFast, true, m);
-  s.morph.configure(motion::spatialDefault, true, m);
-  s.rot.configure(motion::spatialDefault, true, m);
-  s.x.configure(motion::spatialFast, true, m);
-  s.err.configure(motion::effectsSlow, false, m);
-  s.pop.x = 0.f;
-  s.pop.target = 1.f;
-  s.morph.x = 0.f;
-  s.morph.target = 1.f;
-  s.rot.x = (idx % 2 ? 0.9f : -0.9f) * (m.morph ? 1.f : 0.f);
-  s.rot.target = 0.f;
+  s.shape = profile_.morph ? passwordShapeForIndex(idx) : PwSimpleDot;
+  s.opacity.startFromTo(0.f, 1.f, 0.050f, CurveId::ExpressiveEffects);
+  s.scale.startFromTo(0.5f, 1.f, 0.200f, spatialCurve(CurveId::ExpressiveFastSpatial));
+  s.size.startFromTo(0.f, kShapeTargetSize, 0.250f, spatialCurve(CurveId::ExpressiveFastSpatial));
+  s.colorT.startFromTo(0.f, 1.f, 1.000f, CurveId::ExpressiveEffects);
   slots_.push_back(s);
-  pillOpen_.target = 1.f;
-  glow_.target = 1.f;
-  relayout();
-  // New slot starts at its final x (only the others slide).
-  slots_.back().x.x = slots_.back().x.target;
+  updateScrollAndCursor();
 }
 
 void Scene::backspace(double now) {
@@ -123,44 +265,41 @@ void Scene::backspace(double now) {
   for (auto it = slots_.rbegin(); it != slots_.rend(); ++it) {
     if (!it->dying) {
       it->dying = true;
-      it->pop.target = 0.f;
-      it->morph.target = 0.f;
+      it->scale.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+      it->opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
       break;
     }
   }
-  relayout();
+  updateScrollAndCursor();
 }
 
 void Scene::submit(double now) {
-  if (unlocking_ || verifying_ || liveCount() == 0)
+  if (unlocking_ || verifying_)
     return;
   touch(now);
   verifying_ = true;
-  glow_.target = 1.f;
-}
-
-void Scene::killAllSlots(double now, double delay) {
-  for (auto &s : slots_)
-    if (!s.dying && s.dieAt < 0)
-      s.dieAt = now + delay;
 }
 
 void Scene::authResult(bool ok, double now) {
   verifying_ = false;
   overflow_ = 0;
   if (ok) {
+    unlockFailed_ = false;
     beginUnlock(now);
     return;
   }
-  shake_.v = 2200.f;
-  flash_.x = 1.f;
-  flash_.target = 0.f;
+  // LockContext.qml: clear text, set screenUnlockFailed = true, trigger ErrorShakeAnimation.
+  unlockFailed_ = true;
   for (auto &s : slots_) {
-    s.err.x = 1.f;
-    s.err.target = 0.f;
+    if (!s.dying) {
+      s.dying = true;
+      s.scale.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+      s.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+    }
   }
-  killAllSlots(now, 0.38);
-  closeAt_ = now + 1.0;
+  nextIndex_ = 0;
+  updateScrollAndCursor();
+  shake_.trigger();
   touch(now);
 }
 
@@ -168,102 +307,106 @@ void Scene::collapse(double now) {
   if (unlocking_)
     return;
   overflow_ = 0;
+  nextIndex_ = 0;
   collapsed_ = true;
-  for (auto &s : slots_)
+  for (auto &s : slots_) {
     if (!s.dying) {
       s.dying = true;
-      s.pop.target = 0.f;
-      s.morph.target = 0.f;
+      s.scale.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+      s.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
     }
-  pillOpen_.target = 0.f;
-  glow_.target = 0.f;
-  closeAt_ = -1;
-  relayout();
+  }
+  updateScrollAndCursor();
+  touch(now);
+}
+
+void Scene::resetContext(double now) {
+  targetAction_ = TargetAction::Unlock;
+  syncToggleTweens();
+  collapse(now);
 }
 
 void Scene::beginUnlock(double now) {
+  touch(now);
   unlocking_ = true;
   verifying_ = false;
-  unlockT_.target = 1.f;
-  lockT_.target = 0.f;
-  pillOpen_.target = 0.f;
-  clockA_.target = 0.f;
+  blurT_.animateTo(0.f, 0.250f, CurveId::ExpressiveEffects);
+  zoomT_.animateTo(0.f, 0.250f, CurveId::ExpressiveEffects);
+  toolbarOpacity_.animateTo(0.f, 0.200f, CurveId::ExpressiveEffects);
+  toolbarScale_.animateTo(0.9f, 0.200f, CurveId::EmphasizedAccel);
+  clockOpacity_.animateTo(0.f, 0.200f, CurveId::ExpressiveEffects);
 }
 
 void Scene::wake(double now) {
-  if (!active()) {
+  if (!std::isfinite(now))
+    return;
+  if (!active())
     last_ = now;
-    acc_ = 0;
-  }
 }
 
 void Scene::stepAll(float dt) {
-  lockT_.step(dt);
-  clockIn_.step(dt);
-  clockA_.step(dt);
-  pillOpen_.step(dt);
-  pillWidth_.step(dt);
-  shake_.step(dt);
-  flash_.step(dt);
-  glow_.step(dt);
-  unlockT_.step(dt);
+  toolbarScale_.advance(dt);
+  toolbarOpacity_.advance(dt);
+  blurT_.advance(dt);
+  zoomT_.advance(dt);
+  clockOpacity_.advance(dt);
+  scrollX_.advance(dt);
+  cursorX_.advance(dt);
+  hourAngleDeg_.advance(dt);
+  minuteAngleDeg_.advance(dt);
+  shake_.advance(dt);
+  layoutAnim_.advance(dt);
+
   for (auto &b : buttons_) {
-    b.hover.step(dt);
-    b.press.step(dt);
+    b.hover.advance(dt);
+    b.press.advance(dt);
+    b.toggled.advance(dt);
+    if (b.ripple.active) {
+      b.ripple.radiusT.advance(dt);
+      b.ripple.opacity.advance(dt);
+      if (!b.ripple.opacity.running && b.ripple.opacity.val <= 0.001f)
+        b.ripple.active = false;
+    }
   }
   for (auto &s : slots_) {
-    s.pop.step(dt);
-    s.morph.step(dt);
-    s.rot.step(dt);
-    s.x.step(dt);
-    s.err.step(dt);
+    s.opacity.advance(dt);
+    s.scale.advance(dt);
+    s.size.advance(dt);
+    s.colorT.advance(dt);
   }
-  if (verifying_)
-    wave_ += dt * 9.f;
+  if (cfg_.cookie.constantlyRotate && started_ && !unlocking_) {
+    // 360 deg over 30s (RotationAnimation from: 360 to: 0 duration: 30000)
+    cookieRotationDeg_ -= dt * 12.f;
+    while (cookieRotationDeg_ < 0.f)
+      cookieRotationDeg_ += 360.f;
+  }
 }
 
 void Scene::advance(double now) {
-  if (!started_)
+  if (!started_ || !std::isfinite(now))
     return;
-  // Timed events.
-  if (clockStartAt_ >= 0 && now >= clockStartAt_) {
-    clockIn_.target = 1.f;
-    clockA_.target = 1.f;
-    clockStartAt_ = -1;
-    if (!profile_.spatialOvershoot)
-      clockIn_.configure(motion::effectsDefault, false, profile_);
-  }
-  bool relay = false;
-  for (auto &s : slots_)
-    if (!s.dying && s.dieAt >= 0 && now >= s.dieAt) {
-      s.dying = true;
-      s.dieAt = -1;
-      s.pop.target = 0.f;
-      s.morph.target = 0.f;
-      relay = true;
-    }
-  if (relay)
-    relayout();
-  if (closeAt_ >= 0 && now >= closeAt_) {
-    closeAt_ = -1;
-    collapse(now);
-  }
-  if (!unlocking_ && !verifying_ && pillOpen_.target > 0.5f &&
-      now - lastInput_ >= cfg_.idleTimeoutSec)
-    collapse(now);
 
-  double dt = now - last_;
-  last_ = now;
-  if (dt > 0) {
-    acc_ += std::min(dt, 0.1) * profile_.speed;
-    while (acc_ >= kStep) {
-      stepAll(kStep);
-      acc_ -= kStep;
-    }
+  // LockContext.qml passwordClearTimer (default 10s).
+  if (!unlocking_ && !verifying_ && (liveCount() > 0 || targetAction_ != TargetAction::Unlock) &&
+      (now - lastInput_) >= cfg_.idleTimeoutSec) {
+    resetContext(now);
   }
+
+  double rawDt = now - last_;
+  last_ = now;
+  if (!std::isfinite(rawDt) || rawDt < 0.0)
+    rawDt = 0.0;
+  double speed = std::isfinite(double(profile_.speed)) ? std::clamp(double(profile_.speed), 0.25, 3.75) : 1.0;
+  double dt = std::min(rawDt, 0.05) * speed;
+  while (dt > 0.0) {
+    float sub = static_cast<float>(std::min(dt, 0.05));
+    stepAll(sub);
+    dt -= sub;
+  }
+
   slots_.erase(std::remove_if(slots_.begin(), slots_.end(),
-                              [](const CharSlot &s) {
-                                return s.dying && s.pop.x < 0.01f && std::fabs(s.pop.v) < 0.5f;
+                              [](const PasswordCharSlot &s) {
+                                return s.dying && !s.opacity.running && s.opacity.val <= 0.005f;
                               }),
                slots_.end());
 }
@@ -271,67 +414,52 @@ void Scene::advance(double now) {
 bool Scene::active() const {
   if (!started_)
     return false;
-  if (verifying_ || clockStartAt_ >= 0)
+  if (verifying_ || shake_.active() || layoutAnim_.active())
     return true;
-  const Spring *sp[] = {&lockT_, &clockIn_, &clockA_, &pillOpen_, &pillWidth_,
-                        &shake_, &flash_,   &glow_,   &unlockT_};
-  for (auto *s : sp)
-    if (!s->settled())
+  if (cfg_.cookie.constantlyRotate && !unlocking_)
+    return true;
+  const Tween *ts[] = {&toolbarScale_, &toolbarOpacity_, &blurT_,        &zoomT_,
+                       &clockOpacity_, &scrollX_,        &cursorX_,      &hourAngleDeg_,
+                       &minuteAngleDeg_};
+  for (auto *t : ts)
+    if (t->running)
       return true;
-  for (auto &b : buttons_)
-    if (!b.hover.settled() || !b.press.settled())
+  for (const auto &b : buttons_) {
+    if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
       return true;
-  for (auto &s : slots_) {
-    if (s.dieAt >= 0 || s.dying)
-      return true;
-    if (!s.pop.settled() || !s.morph.settled() || !s.rot.settled() || !s.x.settled() ||
-        !s.err.settled())
+  }
+  for (const auto &s : slots_) {
+    if (s.dying || s.opacity.running || s.scale.running || s.size.running || s.colorT.running)
       return true;
   }
   return false;
 }
 
 double Scene::nextDeadline() const {
-  double d = -1;
-  auto consider = [&](double t) {
-    if (t >= 0 && (d < 0 || t < d))
-      d = t;
-  };
-  consider(clockStartAt_);
-  consider(closeAt_);
-  for (auto &s : slots_)
-    consider(s.dieAt);
-  if (!unlocking_ && !verifying_ && pillOpen_.target > 0.5f)
-    consider(lastInput_ + cfg_.idleTimeoutSec);
-  return d;
+  if (!started_ || unlocking_ || verifying_)
+    return -1.0;
+  if (liveCount() > 0 || targetAction_ != TargetAction::Unlock)
+    return lastInput_ + cfg_.idleTimeoutSec;
+  return -1.0;
 }
 
 float Scene::blurAmount() const {
-  float un = std::clamp(unlockT_.x, 0.f, 1.f);
-  if (!profile_.animateBlur)
-    return un > 0.5f ? 0.f : cfg_.backgroundBlur;
-  return cfg_.backgroundBlur * std::clamp(lockT_.x, 0.f, 1.f) * (1.f - un);
+  if (!cfg_.blurEnable)
+    return 0.f;
+  return std::clamp(cfg_.blurRadius / 100.f, 0.f, 1.f) * std::clamp(blurT_.val, 0.f, 1.f);
 }
+
 float Scene::scrimAlpha() const {
-  float un = std::clamp(unlockT_.x, 0.f, 1.f);
-  float t = profile_.animateBlur ? std::clamp(lockT_.x, 0.f, 1.f) : 1.f;
-  return cfg_.backgroundScrim * t * (1.f - un);
+  return std::clamp(cfg_.veilOpacity, 0.f, 0.9f) * std::clamp(blurT_.val, 0.f, 1.f);
 }
-float Scene::zoom() const { return 1.f + 0.04f * std::clamp(unlockT_.x, 0.f, 1.f); }
-float Scene::clockAlpha() const {
-  return std::clamp(clockA_.x, 0.f, 1.f) * (1.f - std::clamp(unlockT_.x, 0.f, 1.f));
+
+float Scene::zoom() const {
+  float ez = std::clamp(cfg_.extraZoom, 1.f, 1.5f);
+  return 1.f + (ez - 1.f) * std::clamp(zoomT_.val, 0.f, 1.f);
 }
-float Scene::clockScale() const {
-  float un = std::clamp(unlockT_.x, 0.f, 1.f);
-  return (0.84f + 0.16f * clockIn_.x) * (1.f + 0.05f * un);
-}
-float Scene::clockOffsetY() const {
-  float un = std::clamp(unlockT_.x, 0.f, 1.f);
-  return (1.f - clockIn_.x) * 56.f - 36.f * un;
-}
-float Scene::pillAlpha() const {
-  float un = std::clamp(unlockT_.x, 0.f, 1.f);
-  return std::clamp(pillOpen_.x * 1.4f, 0.f, 1.f) * (1.f - un);
-}
+
+float Scene::clockAlpha() const { return std::clamp(clockOpacity_.val, 0.f, 1.f); }
+
+float Scene::pillWidth() const { return std::max(200.f, float(liveCount()) * kCharSize); }
 
 } // namespace llock
