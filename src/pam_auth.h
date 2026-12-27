@@ -9,16 +9,21 @@ namespace llock {
 
 class PamAuth {
 public:
-  static constexpr size_t kMaxPassword = 512;
+  static constexpr size_t kMaxPassword = 256;
 
   PamAuth();
   ~PamAuth();
   PamAuth(const PamAuth &) = delete;
   PamAuth &operator=(const PamAuth &) = delete;
 
+  // Must be called BEFORE taking ext_session_lock_manager_v1.lock.
+  // Verifies user lookup, eventfd, and PAM service availability.
+  bool checkAvailable(std::string &serviceUsed, std::string &err);
+
   int eventFd() const { return efd_; }
+  const std::string &user() const { return user_; }
   bool busy() const;
-  // Copies the password into the worker; caller should wipe its own buffer.
+  // Copies the password into the worker; caller must wipe its own buffer immediately.
   bool submit(const char *pw, size_t len);
   // Drains the eventfd; returns true if a result is available.
   bool poll(bool &success);
@@ -35,6 +40,7 @@ private:
   char buf_[kMaxPassword] = {};
   size_t len_ = 0;
   std::string user_;
+  std::string serviceName_ = "logical-lock";
 };
 
 } // namespace llock

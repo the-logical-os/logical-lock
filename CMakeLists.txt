@@ -61,6 +61,36 @@ add_custom_command(
     DEPENDS "${LOCK_XML}"
     COMMENT "Generating ext-session-lock-v1 bindings")
 
+set(OPTIONAL_PROTO_SOURCES "")
+set(HAS_FRACTIONAL_SCALE OFF)
+set(VIEWPORTER_XML "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml")
+set(FRAC_XML "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml")
+if(EXISTS "${VIEWPORTER_XML}" AND EXISTS "${FRAC_XML}")
+    add_custom_command(
+        OUTPUT "${GEN_DIR}/viewporter-client-protocol.h"
+               "${GEN_DIR}/viewporter-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${VIEWPORTER_XML}" "${GEN_DIR}/viewporter-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${VIEWPORTER_XML}" "${GEN_DIR}/viewporter-protocol.c"
+        DEPENDS "${VIEWPORTER_XML}"
+        COMMENT "Generating viewporter bindings")
+    add_custom_command(
+        OUTPUT "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+               "${GEN_DIR}/fractional-scale-v1-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${FRAC_XML}" "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${FRAC_XML}" "${GEN_DIR}/fractional-scale-v1-protocol.c"
+        DEPENDS "${FRAC_XML}"
+        COMMENT "Generating fractional-scale-v1 bindings")
+    list(APPEND OPTIONAL_PROTO_SOURCES
+        "${GEN_DIR}/viewporter-protocol.c"
+        "${GEN_DIR}/viewporter-client-protocol.h"
+        "${GEN_DIR}/fractional-scale-v1-protocol.c"
+        "${GEN_DIR}/fractional-scale-v1-client-protocol.h")
+    set(HAS_FRACTIONAL_SCALE ON)
+    message(STATUS "fractional-scale-v1 + viewporter: enabled")
+else()
+    message(STATUS "fractional-scale-v1 + viewporter: unavailable, using integer wl_output scale")
+endif()
+
 set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
 # Pure logic (no Wayland / GL): config, palette, springs, scene state machine, shapes.
@@ -76,6 +106,7 @@ target_compile_options(logical_lock_core PRIVATE ${WARN})
 add_executable(logical-lock
     "${GEN_DIR}/ext-session-lock-v1-protocol.c"
     "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
+    ${OPTIONAL_PROTO_SOURCES}
     src/gl_util.cpp
     src/text_raster.cpp
     src/icon_raster.cpp
@@ -85,6 +116,9 @@ add_executable(logical-lock
     src/main.cpp)
 target_include_directories(logical-lock PRIVATE src "${GEN_DIR}")
 target_compile_options(logical-lock PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${WARN}>)
+if(HAS_FRACTIONAL_SCALE)
+    target_compile_definitions(logical-lock PRIVATE HAVE_FRACTIONAL_SCALE=1)
+endif()
 target_link_libraries(logical-lock PRIVATE
     logical_lock_core
     PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_CURSOR PkgConfig::WAYLAND_EGL

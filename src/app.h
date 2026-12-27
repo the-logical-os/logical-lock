@@ -1,23 +1,30 @@
 #pragma once
 #include <wayland-client.h>
 #include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "config.h"
 #include "layout.h"
 #include "notifications.h"
 #include "pam_auth.h"
+#include "password_buf.h"
 #include "renderer.h"
 #include "scene.h"
 
 struct ext_session_lock_manager_v1;
 struct ext_session_lock_v1;
 struct ext_session_lock_surface_v1;
+struct wp_viewporter;
+struct wp_viewport;
+struct wp_fractional_scale_manager_v1;
+struct wp_fractional_scale_v1;
 
 namespace llock {
 
@@ -27,9 +34,15 @@ struct Output {
   App *app = nullptr;
   wl_output *wl = nullptr;
   uint32_t name = 0;
-  int scale = 1;
+  int intScale = 1;
+  float scale = 1.f;
+  bool hasFracScale = false;
   wl_surface *surface = nullptr;
   ext_session_lock_surface_v1 *lockSurface = nullptr;
+#ifdef HAVE_FRACTIONAL_SCALE
+  wp_viewport *viewport = nullptr;
+  wp_fractional_scale_v1 *fracScale = nullptr;
+#endif
   wl_egl_window *win = nullptr;
   EGLSurface egl = EGL_NO_SURFACE;
   int w = 0, h = 0; // logical size from configure
@@ -37,17 +50,20 @@ struct Output {
   wl_callback *frameCb = nullptr;
   bool wantDraw = false;
   OutputGL gl;
-  LockLayout layout; // latest device-pixel lockscreen geometry for pointer hit tests
+  LockLayout layout;
 };
 
 class App {
 public:
   App();
   ~App();
-  // Returns a process exit code. 0 = unlocked normally, 2 = EGL/GLES unavailable.
+  // Returns process exit code: 0 unlocked, 1 lock refused / missing protocol / PAM unavailable,
+  // 2 EGL/GLES3 unavailable (screen NOT locked), 128+sig on SIGTERM/SIGINT.
   int run();
+  // Safe self-check mode (--check / --dry-run): NEVER calls ext_session_lock_manager_v1_lock.
+  int runSelfCheck();
 
-  // ---- wayland callbacks (public for the C listener trampolines) ----
+  // ---- Wayland callbacks (public for C listener trampolines) ----
   void onGlobal(wl_registry *, uint32_t name, const char *iface, uint32_t ver);
   void onGlobalRemove(uint32_t name);
   void onLocked();
@@ -61,6 +77,7 @@ public:
   void onRepeatInfo(int32_t rate, int32_t delay);
   void onKeyboardLeave();
   void onOutputScale(Output *o, int32_t scale);
+  void onPreferredScale(Output *o, uint32_t scale120);
   void onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy);
   void onPointerLeave(uint32_t serial);
   void onPointerMotion(uint32_t time, double sx, double sy);
@@ -69,26 +86,31 @@ public:
 private:
   void createLockSurface(Output *o);
   void destroyOutput(Output *o);
+  void applyOutputGeometry(Output *o);
+  void setupSignals();
+  void setupInotify();
+  void handleInotify();
   void startWallpaperDecode();
+  void stopWallpaperThread();
   void wakeAll();
   void requestDraw(Output *o);
   void draw(Output *o);
   void advanceScene();
   void handleKeySym(uint32_t code, bool repeat);
-  void appendUtf8(const char *s, int n);
-  void popUtf8();
   void wipePassword();
   void submitPassword();
-  void refreshStatus();
+  void refreshXkbState();
+  void refreshBattery(bool force = false);
   void refreshNotifications();
   FrameInfo makeFrameInfo();
   void doUnlock();
   void armRepeat(uint32_t code);
   void disarmRepeat();
   int nextTimeoutMs();
-  void updatePointer(DockHit hit);
-  void updateCursor(DockHit hit);
-  void triggerPowerAction(DockHit hit);
+  void updatePointer(DockHit hit, bool fromMotion);
+  void applyCursor(wl_cursor *cur);
+  void hideCursor();
+  void triggerPowerAction(const char *action);
 
   wl_display *dpy_ = nullptr;
   wl_registry *reg_ = nullptr;
@@ -99,6 +121,10 @@ private:
   wl_pointer *ptr_ = nullptr;
   ext_session_lock_manager_v1 *lockMgr_ = nullptr;
   ext_session_lock_v1 *lock_ = nullptr;
+#ifdef HAVE_FRACTIONAL_SCALE
+  wp_viewporter *viewporter_ = nullptr;
+  wp_fractional_scale_manager_v1 *fracScaleMgr_ = nullptr;
+#endif
   std::vector<std::unique_ptr<Output>> outputs_;
 
   // Pointer / cursor state
@@ -111,35 +137,59 @@ private:
   Output *pointerOutput_ = nullptr;
   DockHit hovered_ = DockHit::None;
   DockHit pressed_ = DockHit::None;
-  double pointerX_ = 0, pointerY_ = 0;
+  double pointerX_ = 0.0, pointerY_ = 0.0;
+  bool cursorVisible_ = false;
+  double cursorHideAt_ = -1.0;
 
+  // XKB + Compose
   xkb_context *xkb_ = nullptr;
   xkb_keymap *keymap_ = nullptr;
   xkb_state *xkbState_ = nullptr;
+  xkb_compose_table *composeTable_ = nullptr;
+  xkb_compose_state *composeState_ = nullptr;
+  std::unordered_map<std::string, std::string> xkbBaseMap_;
+  std::string layoutCode_ = "en";
+  bool capsLock_ = false;
   int repeatRate_ = 25, repeatDelay_ = 400;
   int repeatFd_ = -1;
   uint32_t repeatCode_ = 0;
+
+  // Signals & live reload
+  int sigFd_ = -1;
+  int inotifyFd_ = -1;
+  int wdConfig_ = -1;
+  int wdState_ = -1;
 
   LockConfig cfg_;
   Palette pal_;
   Renderer renderer_;
   std::unique_ptr<Scene> scene_;
   PamAuth pam_;
+  PasswordBuffer pw_;
+  bool cancelPendingAuth_ = false;
+  bool alsoInhibitIdle_ = false;
+  TargetAction pendingAction_ = TargetAction::Unlock;
+  double lastPowerActionAt_ = -10.0;
 
-  char pw_[512] = {};
-  size_t pwLen_ = 0;
+  // Battery state
+  bool batteryAvailable_ = false;
+  bool batteryCharging_ = false;
+  bool batteryLow_ = false;
+  int batteryPercent_ = 0;
+  double lastBatteryCheck_ = -1.0;
 
   bool locked_ = false, finished_ = false, running_ = true, sceneStarted_ = false;
   int exitCode_ = 0;
-  double unlockStartedAt_ = -1;
-  std::string statusText_;
+  double unlockStartedAt_ = -1.0;
   int lastMinute_ = -1;
+  int lastSecond_ = -1;
+  std::string userText_;
 
-  // Redacted notification history state (read-only from logical-notifications).
-  std::string notifPath_;
+  // Redacted notification history adapter
+  NotificationSource notifSource_;
   std::vector<NotifGroup> notifications_;
   std::string notifStamp_;
-  double lastNotifCheck_ = -1;
+  double lastNotifCheck_ = -1.0;
   int64_t notifNowWallMs_ = 0;
 
   // Wallpaper decoding (CPU only; GL upload happens on the render thread).
