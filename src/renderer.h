@@ -1,4 +1,5 @@
-// EGL / GLES 3.0 renderer: GPU dual-Kawase blur, SDF pill + shapes, Cairo text textures.
+// EGL / GLES 3.0 renderer translating ii/ lockscreen 1:1 with Dual-Kawase blur,
+// crisp 2D SDF shapes/cookies/ripples/shadows, and cached Cairo/Pango text & symbols.
 #pragma once
 #include <wayland-egl.h>
 
@@ -20,14 +21,31 @@ struct FrameInfo {
   const Scene *scene = nullptr;
   const Palette *pal = nullptr;
   const LockConfig *cfg = nullptr;
-  std::string clockText; // "HH\nMM" (stacked) or "HH:MM"
-  std::string dateText;
-  std::string statusText;
+
+  // Clock strings
+  std::string clockHourText;
+  std::string clockMinText;
+  std::string clockTimeText;
+  std::string clockAmPmText;
+  std::string dateLongText;
+  std::string dayNumText;
+  std::string monthNumText;
+  std::string rectDayText;
+  std::string borderDateText;
+
+  // Toolbar strings & state
   std::string userText;
-  std::string hintText;
-  std::string subBadgeText;
-  std::vector<NotifGroup> notifications; // redacted app groups, most recent first
-  mutable DockLayout layout;             // dock geometry published for pointer hit tests
+  std::string layoutCodeText;
+  bool capsLock = false;
+  bool batteryAvailable = false;
+  bool batteryCharging = false;
+  bool batteryLow = false;
+  int batteryPercent = 0;
+  bool fingerprintsConfigured = false;
+  bool passwordEmpty = true;
+
+  std::vector<NotifGroup> notifications;
+  mutable LockLayout layout;
   int hour = 0, minute = 0, second = 0;
 };
 
@@ -43,31 +61,45 @@ struct IconTex {
   int w = 0, h = 0;
 };
 
-// Per-output GL resources (all live in the shared context).
 struct OutputGL {
   static constexpr int kMaxLevels = 6;
   static constexpr int kMaxNotifs = 6;
+  static constexpr int kMaxBorderChars = 16;
+
   RenderTarget lvl[kMaxLevels];
   int levels = 0;
   int sizeW = 0, sizeH = 0;
+  float blurRadiusBuilt = -1.f;
   uint64_t blurGeneration = 0;
-  TextTex clock, date, status, user, hint, subBadge, arrow;
-  TextTex sleepIcon, rebootIcon, powerIcon, notifFallback;
-  TextTex notifApp[kMaxNotifs], notifMeta[kMaxNotifs], notifMore, notifCount;
+
+  // Clock & status textures
+  TextTex clockTime, clockHour, clockMin, clockAmPm, dateLong;
+  TextTex dayBubble, monthBubble, rectDate;
+  TextTex bigNum[4];
+  TextTex borderChar[kMaxBorderChars];
+  TextTex quoteIcon, quoteText;
+  TextTex lockIcon, lockText;
+
+  // Toolbar textures
+  TextTex userIcon, userText;
+  TextTex kbIcon, kbText, capsBadge;
+  TextTex fpIcon, placeholderText, confirmIcon;
+  TextTex batIcon, batText;
+  TextTex sleepIcon, powerIcon, rebootIcon;
+
+  // Optional notification textures
+  TextTex notifFallback, notifMore, notifCount;
+  TextTex notifApp[kMaxNotifs], notifMeta[kMaxNotifs], notifMono[kMaxNotifs];
   IconTex notifIcon[kMaxNotifs];
+
   void destroy();
 };
 
 class Renderer {
 public:
   ~Renderer();
-  // Releases the EGL context/display. MUST run before the wl_display is disconnected
-  // (eglTerminate touches the Wayland platform proxies). Idempotent.
   void shutdown();
-  // Creates the EGL display/context. Returns false (with message) if EGL or
-  // GLES 3.0 are unavailable so the caller can bail out *before* locking.
   bool init(wl_display *dpy, std::string &err);
-  // Compiles shaders once a context is current. Safe to call repeatedly.
   bool ensureReady(std::string &err);
   bool surfacelessReady() const { return ready_; }
 
@@ -82,19 +114,32 @@ public:
   void render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi);
 
 private:
-  struct Prog {
-    GLuint id = 0;
-  };
+  void destroyGLObjects();
   void uploadWallpaper();
-  void buildBlur(OutputGL &out, int W, int H, float scale);
-  void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip);
-  void drawSolidTonal(int W, int H, float scale, float alpha, float cx, float cy,
-                      float hw, float hh, float r, Rgba fill, Rgba shadow,
-                      float sigma);
+  void buildBlur(OutputGL &out, int W, int H, float scale, float blurRadius);
+  void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip,
+                float rotRad = 0.f);
+  void drawRRect(int W, int H, float cx, float cy, float hw, float hh, float r, Rgba fill,
+                 Rgba shadowCol, float shadowOffsetY, float shadowSigma, float shadowSpread,
+                 Rgba borderCol, float borderW, float alpha, const RippleState *ripple = nullptr,
+                 Rgba rippleCol = {0, 0, 0, 0});
   void updateText(TextTex &t, const std::string &text, const FontSpec &fs);
+  void updateSymbol(TextTex &t, const std::string &ligature, double px, bool filled);
   void updateIcon(IconTex &t, const std::string &spec, int px);
-  void drawPill(OutputGL &out, const FrameInfo &fi, int W, int H, float scale);
-  void drawNotifications(OutputGL &out, const FrameInfo &fi, int W, int H, float scale);
+
+  void drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
+                 float scale, float u, const LockLayout &L);
+  void drawCookieClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
+                       float scale, float u, const Box &box, float alpha);
+  void drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
+                        int H, float scale, float u, const Box &box, float alpha);
+  void drawToolbars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
+                    float scale, float u, LockLayout &L);
+  void drawPasswordChars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
+                         int H, float scale, float uBar, const Box &passBox, float tbAlpha,
+                         float tbScale, float pivotX, float pivotY);
+  void drawNotifications(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
+                         int H, float scale, float u);
 
   EGLDisplay dpy_ = EGL_NO_DISPLAY;
   EGLConfig cfg_ = nullptr;
@@ -102,7 +147,7 @@ private:
   bool ready_ = false;
 
   GLuint pCopy_ = 0, pDown_ = 0, pUp_ = 0, pComp_ = 0, pText_ = 0, pRRect_ = 0, pShapes_ = 0,
-         pDial_ = 0, pIcon_ = 0;
+         pCookie_ = 0, pIcon_ = 0;
   GLuint vao_ = 0;
 
   GLuint wallTex_ = 0;

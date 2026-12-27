@@ -37,7 +37,7 @@ struct Output {
   wl_callback *frameCb = nullptr;
   bool wantDraw = false;
   OutputGL gl;
-  DockLayout layout; // latest device-pixel dock geometry for pointer hit tests
+  LockLayout layout; // latest device-pixel lockscreen geometry for pointer hit tests
 };
 
 class App {

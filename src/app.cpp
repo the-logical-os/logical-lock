@@ -739,39 +739,45 @@ FrameInfo App::makeFrameInfo() {
   fi.pal = &pal_;
   fi.cfg = &cfg_;
   time_t t = time(nullptr);
-  tm lt;
+  tm lt{};
   localtime_r(&t, &lt);
-  char hh[8], mm[8], date[96];
+  char hh[8] = {}, mm[8] = {}, ampm[8] = {}, longDate[96] = {};
+  char dayNum[8] = {}, monthNum[8] = {}, rectDay[8] = {}, borderDate[32] = {};
   strftime(hh, sizeof hh, cfg_.hour24 ? "%H" : "%I", &lt);
   strftime(mm, sizeof mm, "%M", &lt);
-  if (cfg_.clockStyle == ClockStyle::Digital && cfg_.digital.vertical) {
-    fi.clockText = std::string(hh) + "\n" + mm;
-    strftime(date, sizeof date, "%A, %B ", &lt);
-    std::snprintf(date + strlen(date), sizeof date - strlen(date), "%d", lt.tm_mday);
-  } else {
-    fi.clockText = std::string(hh) + ":" + mm;
-    strftime(date, sizeof date, "%A, %B ", &lt);
-    std::snprintf(date + strlen(date), sizeof date - strlen(date), "%d", lt.tm_mday);
-  }
-  fi.dateText = date;
+  if (!cfg_.hour24)
+    strftime(ampm, sizeof ampm, "%p", &lt);
+  strftime(longDate, sizeof longDate, "%A, %d/%m", &lt);
+  std::snprintf(dayNum, sizeof dayNum, "%d", lt.tm_mday);
+  std::snprintf(monthNum, sizeof monthNum, "%02d", lt.tm_mon + 1);
+  std::snprintf(rectDay, sizeof rectDay, "%02d", lt.tm_mday);
+  strftime(borderDate, sizeof borderDate, "%a %d", &lt);
+
+  fi.clockHourText = hh;
+  fi.clockMinText = mm;
+  fi.clockAmPmText = ampm;
+  fi.clockTimeText = std::string(hh) + ":" + mm + (cfg_.hour24 ? "" : std::string(" ") + ampm);
+  fi.dateLongText = longDate;
+  fi.dayNumText = dayNum;
+  fi.monthNumText = monthNum;
+  fi.rectDayText = rectDay;
+  fi.borderDateText = borderDate;
   fi.hour = lt.tm_hour;
   fi.minute = lt.tm_min;
   fi.second = lt.tm_sec;
   const char *u = std::getenv("USER");
   fi.userText = (u && *u) ? u : "user";
-  fi.hintText = "Password";
-  fi.subBadgeText = scene_->verifying()
-                        ? "Verifying..."
-                        : (scene_->errorFlash() > 0.08f ? "Wrong password" : "");
   std::string st = statusText_;
   if (st.rfind("English", 0) == 0)
-    st = "en";
+    st = "us";
   else if (st.rfind("Russian", 0) == 0)
     st = "ru";
-  else if (st.size() > 14)
-    st = st.substr(0, 14);
-  fi.statusText = st;
+  else if (st.size() > 2)
+    st = st.substr(0, 2);
+  fi.layoutCodeText = st.empty() ? "en" : st;
+  fi.passwordEmpty = (pwLen_ == 0);
   fi.notifications = notifications_;
+  scene_->setClockTime(lt.tm_hour, lt.tm_min);
   lastMinute_ = lt.tm_min;
   return fi;
 }
