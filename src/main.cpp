@@ -1,6 +1,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstring>
+#include <unistd.h>
 
 #include "app.h"
 
@@ -19,7 +20,11 @@ int main(int argc, char **argv) {
       return 0;
     }
   }
+  setvbuf(stderr, nullptr, _IONBF, 0); // diagnostics must survive a crash
   std::setlocale(LC_ALL, "");
+  std::fprintf(stderr, "logical-lock: starting (pid %d)\n", int(getpid()));
   llock::App app;
-  return app.run();
+  int rc = app.run();
+  std::fprintf(stderr, "logical-lock: exiting with code %d\n", rc);
+  return rc;
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "shapes.h"
@@ -215,13 +216,19 @@ void OutputGL::destroy() {
   sizeW = sizeH = 0;
 }
 
-Renderer::~Renderer() {
-  if (dpy_ != EGL_NO_DISPLAY) {
-    eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    if (ctx_ != EGL_NO_CONTEXT)
-      eglDestroyContext(dpy_, ctx_);
-    eglTerminate(dpy_);
-  }
+Renderer::~Renderer() { shutdown(); }
+
+void Renderer::shutdown() {
+  if (dpy_ == EGL_NO_DISPLAY)
+    return;
+  std::fprintf(stderr, "logical-lock: teardown: releasing EGL context/display\n");
+  eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  if (ctx_ != EGL_NO_CONTEXT)
+    eglDestroyContext(dpy_, ctx_);
+  ctx_ = EGL_NO_CONTEXT;
+  eglTerminate(dpy_);
+  dpy_ = EGL_NO_DISPLAY;
+  ready_ = false;
 }
 
 bool Renderer::init(wl_display *wl, std::string &err) {
@@ -236,6 +243,7 @@ bool Renderer::init(wl_display *wl, std::string &err) {
     return false;
   }
   EGLint major, minor;
+  std::fprintf(stderr, "logical-lock: EGL display acquired\n");
   if (!eglInitialize(dpy_, &major, &minor)) {
     err = "eglInitialize failed (0x" + std::to_string(eglGetError()) + ")";
     return false;
@@ -264,6 +272,7 @@ bool Renderer::init(wl_display *wl, std::string &err) {
           ")";
     return false;
   }
+  std::fprintf(stderr, "logical-lock: EGL %d.%d initialised, GLES3 context created\n", major, minor);
   // Try to validate GLES + shaders now (before we take the session lock).
   if (eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_)) {
     if (!ensureReady(err))
@@ -296,6 +305,8 @@ bool Renderer::ensureReady(std::string &err) {
       return false;
     }
   }
+  std::fprintf(stderr, "logical-lock: GL ready: %s / %s\n", ver,
+               reinterpret_cast<const char *>(glGetString(GL_RENDERER)));
   glGenVertexArrays(1, &vao_);
   glBindVertexArray(vao_);
   ready_ = true;
@@ -307,16 +318,21 @@ EGLSurface Renderer::createSurface(wl_egl_window *win) {
                                 nullptr);
 }
 void Renderer::destroySurface(EGLSurface s) {
-  if (s != EGL_NO_SURFACE)
+  if (s != EGL_NO_SURFACE && dpy_ != EGL_NO_DISPLAY)
     eglDestroySurface(dpy_, s);
 }
 bool Renderer::makeCurrent(EGLSurface s) {
+  if (dpy_ == EGL_NO_DISPLAY)
+    return false;
   if (!eglMakeCurrent(dpy_, s, s, ctx_))
     return false;
   eglSwapInterval(dpy_, 0); // pacing comes from wl_surface.frame callbacks
   return true;
 }
-void Renderer::swap(EGLSurface s) { eglSwapBuffers(dpy_, s); }
+void Renderer::swap(EGLSurface s) {
+  if (dpy_ != EGL_NO_DISPLAY && !eglSwapBuffers(dpy_, s))
+    std::fprintf(stderr, "logical-lock: eglSwapBuffers failed (0x%x)\n", eglGetError());
+}
 
 void Renderer::setWallpaper(std::vector<uint8_t> &&rgba, int w, int h) {
   pendingWall_ = std::move(rgba);

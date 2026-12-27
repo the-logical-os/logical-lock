@@ -95,13 +95,37 @@ const wl_keyboard_listener kbL{kbKeymap, kbEnter, kbLeave, kbKey, kbMods, kbRepe
 // ------------------------------------------------------------------ lifecycle
 App::App() = default;
 
+#define LLOG(...)                                                                                  \
+  do {                                                                                             \
+    std::fprintf(stderr, "logical-lock: " __VA_ARGS__);                                            \
+    std::fputc('\n', stderr);                                                                      \
+  } while (0)
+
 App::~App() {
+  LLOG("teardown: begin (exitCode=%d locked=%d finished=%d)", exitCode_, locked_, finished_);
   wipePassword();
   if (wallThread_.joinable())
     wallThread_.join();
+  // Order matters: EGL surfaces -> wl_egl_window -> lock surfaces -> EGL display ->
+  // remaining wl proxies -> wl_display. Terminating EGL after wl_display_disconnect()
+  // crashes inside libwayland-client.
   for (auto &o : outputs_)
     destroyOutput(o.get());
   outputs_.clear();
+  LLOG("teardown: outputs destroyed");
+  renderer_.shutdown();
+  if (lock_) { // still set only if never unlocked (e.g. `finished`)
+    ext_session_lock_v1_destroy(lock_);
+    lock_ = nullptr;
+  }
+  if (kbd_)
+    wl_keyboard_release(kbd_);
+  if (lockMgr_)
+    ext_session_lock_manager_v1_destroy(lockMgr_);
+  if (reg_)
+    wl_registry_destroy(reg_);
+  if (dpy_)
+    wl_display_flush(dpy_);
   if (repeatFd_ >= 0)
     close(repeatFd_);
   if (wallFd_ >= 0)
@@ -112,8 +136,11 @@ App::~App() {
     xkb_keymap_unref(keymap_);
   if (xkb_)
     xkb_context_unref(xkb_);
-  if (dpy_)
+  if (dpy_) {
     wl_display_disconnect(dpy_);
+    dpy_ = nullptr;
+  }
+  LLOG("teardown: done");
 }
 
 void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
@@ -203,9 +230,13 @@ void App::onOutputScale(Output *o, int32_t scale) {
   }
 }
 
-void App::onLocked() { locked_ = true; }
+void App::onLocked() {
+  locked_ = true;
+  LLOG("session is locked (compositor confirmed)");
+}
 
 void App::onFinished() {
+  LLOG("ext_session_lock_v1.finished received (locked=%d)", locked_);
   finished_ = true;
   running_ = false;
   if (!locked_) {
@@ -219,6 +250,7 @@ void App::onConfigure(Output *o, uint32_t serial, uint32_t w, uint32_t h) {
   ext_session_lock_surface_v1_ack_configure(o->lockSurface, serial);
   o->w = int(w);
   o->h = int(h);
+  LLOG("configure output %u: %ux%u scale %d", o->name, w, h, o->scale);
   wl_surface_set_buffer_scale(o->surface, o->scale);
   if (!o->win) {
     o->win = wl_egl_window_create(o->surface, o->w * o->scale, o->h * o->scale);
@@ -251,6 +283,9 @@ void App::startWallpaperDecode() {
       else
         pb = gdk_pixbuf_new_from_file(path.c_str(), &err);
     }
+    if (!pb)
+      std::fprintf(stderr, "logical-lock: wallpaper decode failed: %s (%s)\n", path.c_str(),
+                   err ? err->message : "unreadable");
     if (pb) {
       int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
       int ch = gdk_pixbuf_get_n_channels(pb), rs = gdk_pixbuf_get_rowstride(pb);
@@ -561,6 +596,7 @@ void App::draw(Output *o) {
 void App::doUnlock() {
   if (!lock_)
     return;
+  LLOG("unlocking (unlock_and_destroy)");
   wipePassword();
   ext_session_lock_v1_unlock_and_destroy(lock_);
   lock_ = nullptr;
@@ -591,17 +627,23 @@ int App::nextTimeoutMs() {
 int App::run() {
   cfg_ = loadConfig();
   pal_ = loadPalette();
+  LLOG("startup: config loaded (wallpaper='%s', preset=%d, style=%d)",
+       cfg_.wallpaperPath.c_str(), int(cfg_.preset), int(cfg_.clockStyle));
   scene_ = std::make_unique<Scene>(cfg_);
 
   dpy_ = wl_display_connect(nullptr);
   if (!dpy_) {
-    std::fprintf(stderr, "logical-lock: cannot connect to the Wayland display\n");
+    std::fprintf(stderr, "logical-lock: cannot connect to the Wayland display "
+                         "(WAYLAND_DISPLAY=%s)\n",
+                 getenv("WAYLAND_DISPLAY") ? getenv("WAYLAND_DISPLAY") : "unset");
     return 1;
   }
   reg_ = wl_display_get_registry(dpy_);
   wl_registry_add_listener(reg_, &regL, this);
   wl_display_roundtrip(dpy_);
   wl_display_roundtrip(dpy_); // outputs / seat capabilities
+  LLOG("startup: connected; %zu output(s), compositor=%d seat=%d lock-manager=%d",
+       outputs_.size(), compositor_ != nullptr, seat_ != nullptr, lockMgr_ != nullptr);
   if (!compositor_ || !lockMgr_) {
     std::fprintf(stderr, "logical-lock: compositor lacks %s\n",
                  !compositor_ ? "wl_compositor" : "ext-session-lock-v1");
@@ -623,6 +665,7 @@ int App::run() {
     return 2;
   }
 
+  LLOG("startup: EGL/GLES3 ok, requesting session lock");
   repeatFd_ = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 
   // Take the lock, then immediately create a cover surface for every output.
@@ -634,11 +677,13 @@ int App::run() {
   refreshStatus();
   startWallpaperDecode();
 
+  const char *why = "running_ cleared (unlock/finished)";
   while (running_) {
     while (wl_display_prepare_read(dpy_) != 0)
       wl_display_dispatch_pending(dpy_);
     if (wl_display_flush(dpy_) < 0 && errno != EAGAIN) {
       wl_display_cancel_read(dpy_);
+      why = "wl_display_flush failed";
       break;
     }
     pollfd fds[4] = {{wl_display_get_fd(dpy_), POLLIN, 0},
@@ -648,16 +693,21 @@ int App::run() {
     int r = poll(fds, wallFd_ >= 0 ? 4 : 3, nextTimeoutMs());
     if (r < 0 && errno != EINTR) {
       wl_display_cancel_read(dpy_);
+      why = "poll() failed";
       break;
     }
     if (r > 0 && (fds[0].revents & POLLIN)) {
-      if (wl_display_read_events(dpy_) < 0)
+      if (wl_display_read_events(dpy_) < 0) {
+        why = "wl_display_read_events failed";
         break;
+      }
     } else {
       wl_display_cancel_read(dpy_);
     }
-    if (r > 0 && (fds[0].revents & (POLLERR | POLLHUP)))
+    if (r > 0 && (fds[0].revents & (POLLERR | POLLHUP))) {
+      why = "Wayland socket error/hangup (compositor gone?)";
       break;
+    }
     wl_display_dispatch_pending(dpy_);
     if (!running_)
       break;
@@ -665,6 +715,7 @@ int App::run() {
     if (r > 0 && (fds[1].revents & POLLIN)) {
       bool ok;
       if (pam_.poll(ok)) {
+        LLOG("authentication %s", ok ? "succeeded" : "failed");
         scene_->wake(nowSeconds());
         scene_->authResult(ok, nowSeconds());
         if (ok) {
@@ -705,6 +756,8 @@ int App::run() {
       wakeAll();
     }
   }
+  int perr = dpy_ ? wl_display_get_error(dpy_) : 0;
+  LLOG("event loop ended: %s (exitCode=%d, wl_display_error=%d)", why, exitCode_, perr);
   return exitCode_;
 }
 

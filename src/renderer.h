@@ -42,6 +42,9 @@ struct OutputGL {
 class Renderer {
 public:
   ~Renderer();
+  // Releases the EGL context/display. MUST run before the wl_display is disconnected
+  // (eglTerminate touches the Wayland platform proxies). Idempotent.
+  void shutdown();
   // Creates the EGL display/context. Returns false (with message) if EGL or
   // GLES 3.0 are unavailable so the caller can bail out *before* locking.
   bool init(wl_display *dpy, std::string &err);
