@@ -1,26 +1,47 @@
-// M3 Expressive shape table. The analytic polar-radius functions here are mirrored
-// in the GLSL SDF shader (renderer.cpp); keep both in sync.
+// M3 Expressive 2D SDF shapes. Mirrored 1:1 in the GLES3 fragment shaders (renderer.cpp).
 #pragma once
 
 namespace llock {
 
+// Legacy polar shape ids (kept until Scene/Renderer transition completes).
 enum ShapeId {
   ShapeCircle = 0,
-  ShapeSquircle,   // soft rounded square
-  ShapeBurst,      // "soft burst" star (12 points)
-  ShapeCookie,     // 9-sided scalloped cookie
-  ShapeClover,     // 4-leaf clover
-  ShapeFlower,     // sunny / flower (8 petals)
-  ShapePentagon,   // soft pentagon
-  ShapeTiltedSquare, // tilted rounded square
+  ShapeSquircle,
+  ShapeBurst,
+  ShapeCookie,
+  ShapeClover,
+  ShapeFlower,
+  ShapePentagonLegacy,
+  ShapeTiltedSquare,
   ShapeCount
 };
 
-// Normalised polar radius of a shape (max radius ~= 1) at angle `theta` (radians).
+// Exact 7 password character shapes from ii/modules/ii/lock/PasswordChars.qml + simple dot.
+enum PasswordShapeId {
+  PwClover4Leaf = 0,
+  PwArrow = 1,
+  PwPill = 2,
+  PwSoftBurst = 3,
+  PwDiamond = 4,
+  PwClamShell = 5,
+  PwPentagon = 6,
+  PwSimpleDot = 7,
+  PwShapeCount = 8
+};
+
+// Returns PwClover4Leaf..PwPentagon cycling deterministically by index (i % 7).
+int passwordShapeForIndex(int index);
+
+// True 2D signed distance in px (negative inside, positive outside) for PasswordChars shapes.
+float shapeSignedDistance(int shapeId, float px, float py, float halfSize);
+
+// True 2D signed distance in px for MaterialCookie / SineCookie body.
+float cookieSignedDistance(float px, float py, float radius, int sides, bool useSineCookie,
+                           float rotationRad);
+
+// Legacy polar-radius helpers (retained for transitional Scene compatibility).
 float shapeRadius(int shape, float theta);
-// Shapes cycled deterministically per character index (pop-in silhouettes).
 int popShapeForIndex(int index);
-// Shape the character settles into.
 int settleShapeForIndex(int index);
 
 } // namespace llock
