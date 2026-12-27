@@ -1230,6 +1230,26 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   lm.statusRowH = statusH;
 
   LockLayout L = makeLockLayout(lm, cfg, S.shakeX() * scale);
+  // If narrow screen shrank uBar, rescale toolbar text proportionally so proportions stay exact.
+  if (L.uBar < u * 0.96f) {
+    labelF.px = std::max(8.f, 15.f * L.uBar);
+    numF.px = labelF.px;
+    updateText(out.userText, fi.userText.empty() ? "user" : fi.userText, labelF);
+    updateText(out.kbText, dispLayout.empty() ? "en" : dispLayout, labelF);
+    if (fi.capsLock) {
+      FontSpec cf = labelF;
+      cf.px = std::max(7.f, 11.f * L.uBar);
+      cf.weight = 650;
+      updateText(out.capsBadge, "CAPS", cf);
+    }
+    if (fi.batteryAvailable)
+      updateText(out.batText, std::to_string(std::clamp(fi.batteryPercent, 0, 100)), numF);
+    lm.userTextW = float(out.userText.w);
+    lm.langTextW = float(out.kbText.w);
+    lm.capsTextW = fi.capsLock ? (float(out.capsBadge.w) + 10.f * L.uBar) : 0.f;
+    lm.batteryTextW = fi.batteryAvailable ? float(out.batText.w) : 0.f;
+    L = makeLockLayout(lm, cfg, S.shakeX() * scale);
+  }
   // Ellipsize username cleanly if it hit the responsive anti-clipping cap.
   if (float(out.userText.w) > L.maxUserTextW + 1.f) {
     FontSpec uf = labelF;
@@ -1715,7 +1735,7 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   for (size_t i = start; i < total && n < kMaxShapeInstances; ++i, ++n) {
     const PasswordCharSlot &sl = slots[i];
     float hs = sl.size.val * 0.5f * uBar * tbScale * std::max(sl.scale.val, 0.f);
-    ua[n * 4 + 0] = pad + float(i) * charSize + charSize * 0.5f - scroll;
+    ua[n * 4 + 0] = pad + float(sl.pos) * charSize + charSize * 0.5f - scroll;
     ua[n * 4 + 1] = bh * 0.5f;
     ua[n * 4 + 2] = hs;
     ubArr[n * 4 + 0] = float(sl.shape);

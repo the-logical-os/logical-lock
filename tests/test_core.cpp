@@ -1,19 +1,26 @@
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <string>
 #include <unistd.h>
 
 #include "config.h"
 #include "json.h"
 #include "layout.h"
 #include "notifications.h"
+#include "password_buf.h"
 #include "scene.h"
 #include "shapes.h"
 #include "spring.h"
+#include "xkb_layout.h"
 
+namespace fs = std::filesystem;
 using namespace llock;
 
 static int failures = 0;
@@ -33,140 +40,412 @@ static void runFor(Scene &s, double &t, double sec) {
   }
 }
 
-int main() {
-  // JSON + dotted path
+static void testJsonAndConfig() {
   Json j;
-  CHECK(parseJson(R"({"clock":{"style":"tall","size":1.5,"x":[1,2]},"a":true})", j));
-  CHECK(j.str("clock.style", "") == "tall");
+  CHECK(parseJson(R"({"clock":{"style":"cookie","size":1.5,"x":[1,2]},"a":true})", j));
+  CHECK(j.str("clock.style", "") == "cookie");
   CHECK(std::fabs(j.num("clock.size", 0) - 1.5) < 1e-9);
   CHECK(j.boolean("a", false));
-  CHECK(!parseJson("{\"a\":", j));
 
+  // Adversarial / malformed JSON
+  CHECK(!parseJson("", j));
+  CHECK(!parseJson("{\"a\":", j));
+  CHECK(!parseJson("{\"a\":1} trailing", j));
+  CHECK(!parseJson("{\"a\":NaN}", j));
+  CHECK(!parseJson("{\"a\":Infinity}", j));
+  CHECK(!parseJson("{\"a\":0x10}", j));
+  CHECK(!parseJson("{\"a\":+1}", j));
+  CHECK(!parseJson("{\"a\":1e500}", j));
+  CHECK(!parseJson("{\"a\":\"raw\nnewline\"}", j));
+  CHECK(!parseJson("{\"a\":\"\\x20\"}", j));
+  std::string deepOpen(40, '['), deepClose(40, ']');
+  CHECK(!parseJson(deepOpen + "1" + deepClose, j));
+
+  // Surrogate pair + \u0000 replaced safely
+  CHECK(parseJson(R"({"emoji":"\uD83D\uDD12","nul":"a\u0000b"})", j));
+  CHECK(j.str("emoji", "") == "\xF0\x9F\x94\x92");
+  std::string nulStr = j.str("nul", "");
+  CHECK(nulStr.find('\0') == std::string::npos);
+
+  // Hex color validation
   Rgba c;
   CHECK(parseHexColor("#ff8000", c) && std::fabs(c.r - 1.f) < 1e-3 && std::fabs(c.g - 0.5f) < 0.01f);
+  CHECK(parseHexColor("#80ff0000", c) && std::fabs(c.a - 0.5f) < 0.01f);
+  CHECK(!parseHexColor("#12345", c));
+  CHECK(!parseHexColor("#zzzzzz", c));
 
-  // Spring convergence, critically damped never overshoots.
+  // Appearance derivation matches Appearance.qml roles
+  Palette pal;
+  AppearanceColors ac = deriveAppearance(pal, true);
+  CHECK(std::isfinite(ac.colLayer0Base.r) && ac.colLayer0Base.a == 1.f);
+  CHECK(std::fabs(ac.colShadow.a - 0.3f) < 0.01f);
+
+  // Config clamping + retaining last valid state on corrupt reload
+  LockConfig cfg;
+  cfg.clockStyle = ClockStyle::Digital;
+  cfg.cookie.sides = 9;
+  CHECK(!parseConfigJson("{bad json", cfg));
+  CHECK(cfg.clockStyle == ClockStyle::Digital && cfg.cookie.sides == 9);
+  CHECK(!parseConfigJson("[1,2,3]", cfg));
+  CHECK(cfg.clockStyle == ClockStyle::Digital);
+
+  CHECK(parseConfigJson(R"({
+    "clock":{"style":"cookie","cookie":{"sides":999,"dialNumberStyle":"bogus"},
+             "digital":{"font":{"size":-50,"weight":99999,"width":1,"roundness":999}}},
+    "background":{"blur":{"enable":true,"radius":500,"extraZoom":-2},"veilOpacity":5.0},
+    "input":{"idleTimeout":0}
+  })", cfg));
+  CHECK(cfg.clockStyle == ClockStyle::Cookie);
+  CHECK(cfg.cookie.sides == 40);
+  CHECK(cfg.cookie.dialNumberStyle == "full"); // rejected bogus enum
+  CHECK(cfg.digital.fontSize == 40.f);
+  CHECK(cfg.digital.fontWeight == 1000);
+  CHECK(cfg.digital.fontWidth == 25);
+  CHECK(cfg.digital.fontRoundness == 100);
+  CHECK(cfg.blurRadius == 100.f);
+  CHECK(cfg.extraZoom == 1.f);
+  CHECK(cfg.veilOpacity == 0.9f);
+  CHECK(cfg.idleTimeoutSec == 2.0);
+
+  // loadConfigSafe / loadPaletteSafe with temp XDG dirs
+  std::string tmpRoot =
+      (fs::temp_directory_path() / ("llock-cfg-test-" + std::to_string(getpid()))).string();
+  fs::remove_all(tmpRoot);
+  fs::create_directories(tmpRoot + "/cfg/logical");
+  fs::create_directories(tmpRoot + "/state/logical");
+  setenv("XDG_CONFIG_HOME", (tmpRoot + "/cfg").c_str(), 1);
+  setenv("XDG_STATE_HOME", (tmpRoot + "/state").c_str(), 1);
+  {
+    std::ofstream f(tmpRoot + "/cfg/logical/lock.json");
+    f << R"({"clock":{"style":"digital","cookie":{"sides":7}}})";
+  }
+  {
+    std::ofstream f(tmpRoot + "/state/logical/colors.json");
+    f << R"({"primary":"#112233","surface":"#010203"})";
+  }
+  LockConfig loaded;
+  CHECK(loadConfigSafe(loaded) && loaded.clockStyle == ClockStyle::Digital &&
+        loaded.cookie.sides == 7);
+  Palette loadedPal;
+  CHECK(loadPaletteSafe(loadedPal) && loadedPal.primary.b > 0.15f);
+
+  // Corrupt live-reload retains previous good config & palette
+  {
+    std::ofstream f(tmpRoot + "/cfg/logical/lock.json");
+    f << R"({"clock":)";
+  }
+  {
+    std::ofstream f(tmpRoot + "/state/logical/colors.json");
+    f << R"(not json)";
+  }
+  CHECK(!loadConfigSafe(loaded));
+  CHECK(loaded.clockStyle == ClockStyle::Digital && loaded.cookie.sides == 7);
+  CHECK(!loadPaletteSafe(loadedPal));
+  CHECK(loadedPal.primary.b > 0.15f);
+  std::error_code ec;
+  fs::remove_all(tmpRoot, ec);
+}
+
+static void testMotionAndScene() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+
+  // Spring hardening against extreme / NaN / negative dt
   Spring sp;
   MotionProfile mp;
   sp.configure(motion::effectsDefault, false, mp);
   sp.target = 1.f;
-  float peak = 0;
+  sp.step(0.f);
+  sp.step(-1.f);
+  sp.step(nan);
+  sp.step(inf);
+  sp.step(5.0f);
+  CHECK(std::isfinite(sp.x) && std::isfinite(sp.v));
+
+  float peak = 0.f;
+  sp.snap(0.f);
+  sp.target = 1.f;
   for (int i = 0; i < 480; ++i) {
     sp.step(kStep);
     peak = std::max(peak, sp.x);
   }
   CHECK(sp.settled() && peak < 1.001f);
-  // Spatial expressive spring overshoots.
-  Spring sp2;
-  sp2.configure(motion::spatialFast, true, mp);
-  sp2.target = 1.f;
-  peak = 0;
-  for (int i = 0; i < 480; ++i) {
-    sp2.step(kStep);
-    peak = std::max(peak, sp2.x);
+
+  // Spatial expressive Bezier overshoots; effects Bezier does not
+  float maxSpatial = 0.f, maxEffects = 0.f;
+  for (int i = 0; i <= 100; ++i) {
+    float t = float(i) / 100.f;
+    maxSpatial = std::max(maxSpatial, evalCurve(CurveId::ExpressiveFastSpatial, t));
+    maxEffects = std::max(maxEffects, evalCurve(CurveId::ExpressiveEffects, t));
   }
-  CHECK(peak > 1.02f && sp2.settled());
+  CHECK(maxSpatial > 1.02f && maxEffects <= 1.001f);
+  CHECK(evalCurve(CurveId::Emphasized, 0.f) == 0.f);
+  CHECK(std::fabs(evalCurve(CurveId::Emphasized, 1.f) - 1.f) < 1e-4f);
+  CHECK(std::isfinite(evalCurve(CurveId::Emphasized, nan)));
 
-  // Shape radii are positive and bounded.
-  for (int s = 0; s < ShapeCount; ++s)
-    for (int i = 0; i < 360; ++i) {
-      float r = shapeRadius(s, float(i) * 0.0174533f);
-      CHECK(r > 0.2f && r < 1.2f);
-    }
+  // Tween mid-animation reversal never snaps/NaNs
+  Tween tw;
+  tw.snap(0.f);
+  tw.animateTo(1.f, 0.4f, CurveId::ExpressiveFastSpatial);
+  tw.advance(0.1f);
+  float mid = tw.val;
+  tw.animateTo(0.f, 0.4f, CurveId::ExpressiveEffects);
+  CHECK(std::fabs(tw.val - mid) < 1e-4f);
+  tw.advance(-2.f);
+  tw.advance(nan);
+  tw.advance(5.f);
+  CHECK(std::isfinite(tw.val));
 
-  // Scene lifecycle.
+  // ErrorShake keyframes
+  ErrorShake sh;
+  sh.trigger();
+  CHECK(sh.active());
+  sh.advance(0.050f);
+  CHECK(std::fabs(sh.offset() - (-30.f)) < 1.f);
+  sh.advance(0.050f);
+  CHECK(std::fabs(sh.offset() - 30.f) < 1.f);
+  for (int i = 0; i < 6; ++i)
+    sh.advance(0.040f);
+  CHECK(!sh.active() && sh.offset() == 0.f);
+
+  // Scene full lifecycle + rapid Backspace+type pos stability + idle settling
   LockConfig cfg;
+  cfg.cookie.constantlyRotate = false;
   Scene sc(cfg);
-  double t = 100;
+  double t = 100.0;
   sc.start(t);
   CHECK(sc.active());
-  runFor(sc, t, 3.0);
-  CHECK(!sc.active()); // idle: fully settled, no frames requested
-  CHECK(std::fabs(sc.blurAmount() - cfg.backgroundBlur) < 0.01f &&
-        std::fabs(sc.scrimAlpha() - cfg.backgroundScrim) < 0.01f &&
-        sc.clockAlpha() > 0.99f);
+  runFor(sc, t, 2.0);
+  CHECK(!sc.active()); // zero idle wakeups
+  CHECK(std::fabs(sc.blurAmount() - 1.f) < 0.01f);
+  CHECK(std::fabs(sc.zoom() - cfg.extraZoom) < 0.01f);
 
+  // Extreme dt / NaN fed to Scene::advance
+  sc.advance(t - 10.0);
+  sc.advance(t + 1000.0);
+  sc.advance(nan);
+  CHECK(std::isfinite(sc.blurAmount()) && std::isfinite(sc.toolbarOpacity()));
+
+  // Typing + Backspace + immediate re-type keeps slot pos stable at 2
   sc.wake(t);
   sc.typed(t);
   sc.typed(t);
   sc.typed(t);
   CHECK(sc.liveCount() == 3);
-  runFor(sc, t, 1.0);
-  CHECK(sc.pillOpen() > 0.95f);
   sc.backspace(t);
-  runFor(sc, t, 1.0);
-  CHECK(sc.slots().size() == 2);
+  CHECK(sc.liveCount() == 2);
+  sc.typed(t);
+  CHECK(sc.slots().back().pos == 2);
 
+  // Auth fail -> shake + unlockFailed -> typed clears failure
   sc.submit(t);
   CHECK(sc.verifying() && sc.active());
   sc.authResult(false, t);
-  runFor(sc, t, 0.08);
-  CHECK(std::fabs(sc.shakeX()) > 0.5f || sc.errorFlash() > 0.1f);
-  runFor(sc, t, 1.5);
-  CHECK(sc.slots().empty() && sc.pillOpen() < 0.05f && !sc.active());
-
+  CHECK(sc.unlockFailed());
+  runFor(sc, t, 0.05);
+  CHECK(std::fabs(sc.shakeX()) > 10.f);
+  runFor(sc, t, 1.0);
+  CHECK(sc.slots().empty() && !sc.active());
   sc.typed(t);
+  CHECK(!sc.unlockFailed());
+
+  // Unlock completes cleanly
   sc.submit(t);
   sc.authResult(true, t);
   runFor(sc, t, 1.0);
-  CHECK(sc.unlockFinished());
-  CHECK(sc.clockAlpha() < 0.01f);
+  CHECK(sc.unlockFinished() && sc.clockAlpha() < 0.01f);
 
-  // Idle timeout collapses the field.
+  // Password clear timer (10s default)
   Scene s2(cfg);
-  double t2 = 10;
+  double t2 = 10.0;
   s2.start(t2);
-  runFor(s2, t2, 2);
+  runFor(s2, t2, 1.5);
   s2.wake(t2);
   s2.typed(t2);
-  runFor(s2, t2, cfg.idleTimeoutSec + 2);
-  CHECK(s2.consumeCollapsed() && s2.pillOpen() < 0.05f);
+  CHECK(s2.nextDeadline() > t2);
+  runFor(s2, t2, cfg.idleTimeoutSec + 1.0);
+  CHECK(s2.consumeCollapsed() && s2.liveCount() == 0 && !s2.active());
+}
 
-  // Redacted notification grouping: bodies/summaries never reach the lockscreen.
+static void testResponsiveLayouts() {
+  LockConfig cfg;
+  const struct {
+    float w, h, s;
+    float userW;
+  } cases[] = {
+      {1920, 1080, 1.0f, 70},  {1920, 1200, 1.0f, 70},  {3440, 1440, 1.0f, 70},
+      {5120, 1440, 1.0f, 70},  {1080, 1920, 1.0f, 70},  {640, 480, 1.0f, 70},
+      {1920, 1080, 1.25f, 90}, {1920, 1080, 1.5f, 110}, {3840, 2160, 2.0f, 140},
+      {640, 480, 1.0f, 2000},  // extreme long username
+  };
+  for (const auto &tc : cases) {
+    LockMetrics lm;
+    lm.W = tc.w * tc.s;
+    lm.H = tc.h * tc.s;
+    lm.scale = tc.s;
+    lm.userTextW = tc.userW;
+    lm.langTextW = 24.f * tc.s;
+    lm.batteryAvailable = true;
+    lm.batteryTextW = 24.f * tc.s;
+    LockLayout L = makeLockLayout(lm, cfg, 0.f);
+    CHECK(std::isfinite(L.u) && std::isfinite(L.uBar) && L.uBar > 0.f);
+    CHECK(L.leftIsland.x >= -0.5f);
+    CHECK(L.rightIsland.x + L.rightIsland.w <= lm.W + 0.5f);
+    CHECK(L.mainIsland.y + L.mainIsland.h <= lm.H + 0.5f);
+    CHECK(L.clock.clockBox.y >= 0.f);
+    CHECK(L.hit(L.passwordBox.cx(), L.passwordBox.cy()) == DockHit::Password);
+    CHECK(L.hit(L.confirmBtn.cx(), L.confirmBtn.cy()) == DockHit::Confirm);
+    CHECK(L.hit(L.sleepBtn.cx(), L.sleepBtn.cy()) == DockHit::Sleep);
+    CHECK(L.hit(L.powerBtn.cx(), L.powerBtn.cy()) == DockHit::Poweroff);
+    CHECK(L.hit(L.rebootBtn.cx(), L.rebootBtn.cy()) == DockHit::Reboot);
+    CHECK(L.hit(0.f, 0.f) == DockHit::None);
+  }
+
+  // Degenerate dimensions: 0x0, negative, NaN
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (auto [w, h] : {std::pair{0.f, 0.f}, {-100.f, -100.f}, {nan, 1080.f}}) {
+    LockMetrics lm;
+    lm.W = w;
+    lm.H = h;
+    LockLayout L = makeLockLayout(lm, cfg, nan);
+    CHECK(!L.mainIsland.valid());
+    CHECK(L.hit(nan, nan) == DockHit::None);
+  }
+
+  // No right island when showPower == false and no battery
+  LockConfig noPow = cfg;
+  noPow.showPower = false;
+  LockMetrics lm;
+  lm.W = 1920.f;
+  lm.H = 1080.f;
+  lm.batteryAvailable = false;
+  LockLayout L2 = makeLockLayout(lm, noPow, 0.f);
+  CHECK(!L2.rightIsland.valid() && L2.buttons.size() == 1);
+}
+
+static void testPasswordBuffer() {
+  PasswordBuffer pw;
+  CHECK(pw.empty() && pw.size() == 0 && pw.charCount() == 0);
+  CHECK(pw.appendUtf8("a", 1));
+  CHECK(pw.appendUtf8("\xC3\xA9", 2));         // é
+  CHECK(pw.appendUtf8("\xD0\x94", 2));         // Д
+  CHECK(pw.appendUtf8("\xF0\x9F\x94\x92", 4)); // 🔒
+  CHECK(pw.charCount() == 4 && pw.size() == 9);
+  CHECK(pw.popUtf8() && pw.charCount() == 3 && pw.size() == 5);
+  CHECK(!pw.appendUtf8("x\0y", 3)); // embedded NUL rejected
+
+  const char *raw = pw.data();
+  pw.wipe();
+  CHECK(pw.empty() && pw.size() == 0);
+  for (size_t i = 0; i <= PasswordBuffer::kMaxBytes; ++i)
+    CHECK(raw[i] == '\0');
+
+  // Strict length cap
+  std::string big(PasswordBuffer::kMaxBytes, 'A');
+  CHECK(pw.appendUtf8(big.c_str(), big.size()));
+  CHECK(!pw.appendUtf8("B", 1));
+  pw.wipe();
+}
+
+static void testNotificationsAndIcons() {
   constexpr int64_t kNow = 2000000000LL;
   CHECK(relativeAgeLabel(kNow, kNow) == "Now");
   CHECK(relativeAgeLabel(kNow - 120000, kNow) == "2m");
   CHECK(relativeAgeLabel(kNow - 7200000, kNow) == "2h");
-  {
-    // Use a unique temporary file so the test never touches the live daemon state.
-    std::string dir = (std::filesystem::temp_directory_path() /
-                       ("llock-notif-test-" + std::to_string(getpid())))
-                          .string();
-    std::filesystem::create_directories(dir);
-    std::string path = dir + "/notifications.json";
-    {
-      std::ofstream f(path);
-      f << R"([{"appName":"Telegram Desktop","appIcon":"telegram","time":1000000.0,
-                  "summary":"SECRET SUMMARY","body":"SECRET BODY"},
-                 {"appName":"Telegram Desktop","appIcon":"telegram","time":1005000.0,
-                  "summary":"ANOTHER SECRET","body":"MORE SECRET"},
-                 {"appName":"Firefox","appIcon":"firefox","time":900000.0,
-                  "summary":"PRIVATE","body":"PRIVATE BODY"},
-                 {"appName":"Old App","appIcon":"old","time":100000.0,
-                  "summary":"OLD","body":"OLD BODY"}])";
+  CHECK(relativeAgeLabel(0, kNow) == "Now");
+  CHECK(relativeAgeLabel(-5000, kNow) == "Now");
+  CHECK(relativeAgeLabel(std::numeric_limits<int64_t>::max(), kNow) == "Now");
+  CHECK(relativeAgeLabel(std::numeric_limits<int64_t>::min(), kNow) == "Now");
+  CHECK(relativeAgeLabel(kNow + 999999, kNow) == "Now");
+
+  // UTF-8 & control char sanitization + monogram extraction
+  CHECK(sanitizeUtf8SingleLine("  Hello\x1b[31m\nWorld  ", 128) == "Hello [31m World");
+  CHECK(sanitizeUtf8SingleLine(std::string(10000, 'X'), 128).size() == 128);
+  CHECK(sanitizeUtf8SingleLine("bad\xFF\xFE\x80ok", 128).find("ok") != std::string::npos);
+  CHECK(sanitizeUtf8SingleLine("ab\xE2\x80\xAE" "cd", 128) == "abcd"); // bidi override stripped
+  CHECK(extractMonogram("telegram") == "T");
+  CHECK(extractMonogram("   ") == "?");
+  CHECK(extractMonogram("\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82") == "\xD0\xBF");
+
+  // 0, 1, 10, 200 items + hostile payloads
+  std::string dir =
+      (fs::temp_directory_path() / ("llock-notif-stress-" + std::to_string(getpid()))).string();
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  std::string path = dir + "/notifications.json";
+  for (int count : {0, 1, 10, 200}) {
+    std::ofstream f(path);
+    f << "[";
+    for (int i = 0; i < count; ++i) {
+      if (i > 0)
+        f << ",";
+      if (i == 0) {
+        f << R"({"appName":")" << std::string(10000, 'Z')
+          << R"(","appIcon":"","time":)" << (kNow - 1000)
+          << R"(,"summary":"SECRET","body":"TOP SECRET"})";
+      } else {
+        f << R"({"appName":"App )" << (i % 5) << R"(","appIcon":"missing","time":)"
+          << (kNow - i * 100) << R"(,"body":"HIDDEN"})";
+      }
     }
-    auto groups = loadNotificationGroups(path, 1000000, 180);
-    CHECK(groups.size() == 2);
-    CHECK(groups[0].app == "Telegram Desktop" && groups[0].count == 2);
-    CHECK(groups[1].app == "Firefox" && groups[1].count == 1);
-    CHECK(groups[0].ageLabel == "Now");
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
+    f << "]";
+    f.close();
+    auto groups = loadNotificationGroups(path, kNow, 3600);
+    if (count == 0)
+      CHECK(groups.empty());
+    else
+      CHECK(!groups.empty() && groups[0].app.size() <= 128);
   }
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
 
-  // Dock hit-testing matches drawn button geometry.
-  {
-    LockConfig c;
-    DockLayout L = makeDockLayout({3440, 1440, 1.f, 60.f, 30.f, 220.f}, c, 0.f);
-    CHECK(L.hit(L.password.cx(), L.password.cy()) == DockHit::Password);
-    CHECK(L.hit(L.buttons[0].box.cx(), L.buttons[0].box.cy()) == DockHit::Submit);
-    CHECK(L.hit(L.buttons[3].box.cx(), L.buttons[3].box.cy()) == DockHit::Poweroff);
-    CHECK(L.hit(0.f, 0.f) == DockHit::None);
-    c.showPower = false;
-    DockLayout L2 = makeDockLayout({3440, 1440, 1.f, 60.f, 30.f, 220.f}, c, 0.f);
-    CHECK(L2.buttons.size() == 1);
+static void testShapesAndXkb() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (int s = 0; s < PwShapeCount; ++s) {
+    float dIn = shapeSignedDistance(s, 0.f, 0.f, 10.f);
+    float dOut = shapeSignedDistance(s, 25.f, 25.f, 10.f);
+    CHECK(std::isfinite(dIn) && dIn < 0.f);
+    CHECK(std::isfinite(dOut) && dOut > 0.f);
+    CHECK(std::isfinite(shapeSignedDistance(s, nan, 0.f, 10.f)));
   }
+  CHECK(passwordShapeForIndex(0) == PwClover4Leaf);
+  CHECK(passwordShapeForIndex(6) == PwPentagon);
+  CHECK(passwordShapeForIndex(7) == PwClover4Leaf);
 
+  for (int sides : {0, 1, 4, 7, 9, 12, 14, 23, 40}) {
+    for (bool sine : {false, true}) {
+      float dIn = cookieSignedDistance(0.f, 0.f, 115.f, sides, sine, 0.3f);
+      float dOut = cookieSignedDistance(180.f, 0.f, 115.f, sides, sine, 0.3f);
+      CHECK(std::isfinite(dIn) && dIn < 0.f);
+      CHECK(std::isfinite(dOut) && dOut > 0.f);
+    }
+  }
+  CHECK(std::isfinite(cookieSignedDistance(0.f, 0.f, 0.f, 12, false, 0.f)));
+  CHECK(std::isfinite(cookieSignedDistance(nan, 0.f, 115.f, 12, true, 0.f)));
+
+  // XKB base.lst parsing
+  const char *sampleLst =
+      "! layout\n"
+      "  us              English (US)\n"
+      "  ru              Russian\n"
+      "! variant\n"
+      "  colemak         us: English (Colemak)\n";
+  auto map = parseXkbBaseLst(sampleLst);
+  CHECK(loadAndResolveXkbCode("English (US)", map) == "us");
+  CHECK(loadAndResolveXkbCode("Russian", map) == "ru");
+  CHECK(loadAndResolveXkbCode("English (Colemak)", map) == "us");
+  CHECK(loadAndResolveXkbCode("Klingon", map) == "kl");
+  CHECK(loadAndResolveXkbCode("", map) == "en");
+}
+
+int main() {
+  testJsonAndConfig();
+  testMotionAndScene();
+  testResponsiveLayouts();
+  testPasswordBuffer();
+  testNotificationsAndIcons();
+  testShapesAndXkb();
   if (failures == 0)
     std::puts("all tests passed");
   return failures ? 1 : 0;

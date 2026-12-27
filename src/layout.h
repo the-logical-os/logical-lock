@@ -78,18 +78,4 @@ float responsiveUnit(float logicalHeight);
 
 LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float shakeX = 0.f);
 
-// Transitional shim for legacy single-bar renderer until Step 10/11 migration.
-struct DockLayout {
-  Box dock;
-  Box password;
-  std::vector<DockButtonBox> buttons;
-  DockHit hit(float x, float y) const;
-};
-
-struct DockMetrics {
-  float W = 0, H = 0, u = 1.f, userTextW = 0, langTextW = 0, pillW = 0;
-};
-
-DockLayout makeDockLayout(const DockMetrics &m, const LockConfig &cfg, float shakeX);
-
 } // namespace llock

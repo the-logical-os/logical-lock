@@ -75,37 +75,19 @@ float sdRegularPentagon(float px, float py, float r) {
   py -= r;
   return std::hypot(px, py) * (py < 0.f ? -1.f : 1.f);
 }
-
-float squircleR(float t, float n) {
-  float c = std::fabs(std::cos(t)), s = std::fabs(std::sin(t));
-  float denom = std::pow(c, n) + std::pow(s, n);
-  return denom > 1e-8f ? std::pow(denom, -1.f / n) : 1.f;
-}
-
-float polygonR(float t, int n, float round) {
-  float seg = 2.f * kPi / float(n);
-  float a = std::fmod(t + seg * 0.5f + 100.f * kPi * 2.f, seg) - seg * 0.5f;
-  float ca = std::cos(a);
-  float poly = std::fabs(ca) > 1e-4f ? (std::cos(kPi / float(n)) / ca) : 1.f;
-  return poly + (1.f - poly) * round;
-}
 } // namespace
 
-int passwordShapeForIndex(int index) {
-  return ((index % 7) + 7) % 7;
-}
+int passwordShapeForIndex(int index) { return ((index % 7) + 7) % 7; }
 
 float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
   if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(halfSize) || halfSize <= 1e-4f)
     return 1.f;
-  // Normalize to unit half-size coordinates for exact proportions.
   const float x = px / halfSize;
   const float y = py / halfSize;
   float d = 1.f;
 
   switch (shapeId) {
   case PwClover4Leaf: {
-    // 4 soft diagonal lobes smooth-unioned together.
     constexpr float o = 0.36f;
     constexpr float r = 0.44f;
     float d0 = std::hypot(x - o, y - o) - r;
@@ -116,15 +98,12 @@ float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
     break;
   }
   case PwArrow: {
-    // M3 Expressive rounded upward dart/arrow with concave bottom notch.
     float tri = sdTriangle2D(x, y, 0.f, -0.72f, -0.62f, 0.44f, 0.62f, 0.44f) - 0.14f;
     float notch = std::hypot(x, y - 0.88f) - 0.56f;
-    // Smooth subtraction: max(tri, -notch)
     d = -sminPoly(-tri, notch, 0.16f);
     break;
   }
   case PwPill: {
-    // Capsule rotated -45 degrees.
     constexpr float kInvSqrt2 = 0.70710678f;
     float rx = (x - y) * kInvSqrt2;
     float ry = (x + y) * kInvSqrt2;
@@ -132,7 +111,6 @@ float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
     break;
   }
   case PwSoftBurst: {
-    // 10-pointed soft rounded starburst with gradient correction.
     float r = std::hypot(x, y);
     float ang = std::atan2(y, x);
     float R = 0.84f + 0.14f * std::cos(10.f * ang);
@@ -142,12 +120,10 @@ float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
     break;
   }
   case PwDiamond: {
-    // Rounded tall diamond (rhombus).
     d = sdRhombus2D(x, y, 0.54f, 0.74f) - 0.14f;
     break;
   }
   case PwClamShell: {
-    // Soft horizontal clamshell pillow with gentle center waist.
     float left = std::hypot(x + 0.34f, y) - 0.46f;
     float right = std::hypot(x - 0.34f, y) - 0.46f;
     float body = sdRoundBox2D(x, y, 0.50f, 0.36f, 0.34f);
@@ -155,7 +131,6 @@ float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
     break;
   }
   case PwPentagon: {
-    // Rounded regular pentagon, vertex up.
     d = sdRegularPentagon(x, y, 0.64f) - 0.16f;
     break;
   }
@@ -183,19 +158,16 @@ float cookieSignedDistance(float px, float py, float radius, int sides, bool use
   float dR = 0.f;
 
   if (useSineCookie) {
-    // SineCookie.qml: amp = implicitSize / 50 = radius / 25
     float amp = radius / 25.f;
     float rBase = radius - amp;
     float phase = ang * n + kHalfPi;
     R = rBase + std::sin(phase) * amp;
     dR = n * amp * std::cos(phase);
   } else {
-    // MaterialCookie.qml: rotated 30 deg, plump rounded star lobes (inner ~0.8, soft rounding).
     float phase = (ang - (kPi / 6.f)) * n;
     float amp = radius * (n <= 12.f ? 0.095f : 0.072f);
     float rBase = radius - amp;
     float c = std::cos(phase);
-    // Softly plump outer crests matching MaterialShapes rounded cookies.
     float lobe = c + 0.14f * (c * c - 0.5f);
     float dlobe = (-std::sin(phase) * (1.f + 0.28f * c)) * n;
     R = rBase + amp * lobe;
@@ -205,31 +177,6 @@ float cookieSignedDistance(float px, float py, float radius, int sides, bool use
   float grad = std::sqrt(1.f + (dR / safeR) * (dR / safeR));
   float d = (r - R) / grad;
   return std::isfinite(d) ? d : radius;
-}
-
-// ------------------------------------------------------------------ legacy helpers
-float shapeRadius(int shape, float t) {
-  switch (shape) {
-  case ShapeCircle: return 1.f;
-  case ShapeSquircle: return squircleR(t, 4.f) / 1.19f;
-  case ShapeBurst: return (0.86f + 0.14f * std::cos(12.f * t));
-  case ShapeCookie: return (0.92f + 0.08f * std::cos(9.f * t));
-  case ShapeClover: return (0.74f + 0.26f * std::cos(4.f * t));
-  case ShapeFlower: return (0.78f + 0.22f * std::cos(8.f * t));
-  case ShapePentagonLegacy: return polygonR(t + kPi * 0.5f, 5, 0.45f) * 0.95f;
-  case ShapeTiltedSquare: return squircleR(t - 0.45f, 3.2f) / 1.22f;
-  }
-  return 1.f;
-}
-
-int popShapeForIndex(int i) {
-  static constexpr int seq[] = {ShapeBurst, ShapeClover, ShapeFlower, ShapeCookie,
-                                ShapePentagonLegacy};
-  return seq[((i % 5) + 5) % 5];
-}
-int settleShapeForIndex(int i) {
-  static constexpr int seq[] = {ShapeCircle, ShapeSquircle, ShapeTiltedSquare, ShapeCircle};
-  return seq[((i % 4) + 4) % 4];
 }
 
 } // namespace llock

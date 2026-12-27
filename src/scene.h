@@ -31,6 +31,7 @@ struct ButtonFeedback {
 // Matches ii/modules/ii/lock/PasswordChars.qml per-character animations.
 struct PasswordCharSlot {
   int index = 0;
+  int pos = 0;   // stable horizontal slot position so rapid Backspace+type never jumps
   int shape = PwClover4Leaf;
   Tween opacity; // 0 -> 1 (50ms expressiveEffects)
   Tween scale;   // 0.5 -> 1.0 (200ms expressiveFastSpatial)

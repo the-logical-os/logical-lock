@@ -245,6 +245,7 @@ void Scene::typed(double now) {
   PasswordCharSlot s;
   int idx = nextIndex_++;
   s.index = idx;
+  s.pos = liveCount();
   s.shape = profile_.morph ? passwordShapeForIndex(idx) : PwSimpleDot;
   s.opacity.startFromTo(0.f, 1.f, 0.050f, CurveId::ExpressiveEffects);
   s.scale.startFromTo(0.5f, 1.f, 0.200f, spatialCurve(CurveId::ExpressiveFastSpatial));
