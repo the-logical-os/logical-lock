@@ -123,12 +123,22 @@ void TextChangeAnim::advance(float dt) {
 Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cfg)) {
   pillSpring_.configure(motion::spatialDefault, true, profile_);
   pillSpring_.snap(kMinPillW);
+  toolbarScaleSp_.configure(motion::spatialDefault, true, profile_);
+  toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
+  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
+  clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
+  toolbarScaleSp_.snap(0.90f);
+  toolbarOffsetSp_.snap(24.f);
+  clockScaleSp_.snap(0.94f);
+  clockOffsetSp_.snap(20.f);
   shake_.distance = kShakeDistance;
-  toolbarScale_.snap(0.9f);
   toolbarOpacity_.snap(0.f);
   blurT_.snap(0.f);
   zoomT_.snap(0.f);
   clockOpacity_.snap(0.f);
+  enterCrossfade_.snap(0.f);
+  exitLift_.snap(0.f);
+  exitScale_.snap(0.f);
   scrollX_.snap(0.f);
   cursorX_.snap(0.f);
   hourAngleDeg_.snap(-90.f);
@@ -152,6 +162,10 @@ void Scene::applyConfig(const LockConfig &cfg) {
   profile_ = MotionProfile::from(cfg);
   pillSpring_.configure(motion::spatialDefault, true, profile_);
   pillSpring_.target = pillTargetWidth();
+  toolbarScaleSp_.configure(motion::spatialDefault, true, profile_);
+  toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
+  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
+  clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
   shake_.distance = kShakeDistance;
   if (!cfg_.cookie.constantlyRotate)
     cookieRotationDeg_ = 0.f;
@@ -168,16 +182,28 @@ void Scene::start(double now) {
   pillSpring_.target = pillTargetWidth();
   syncToggleTweens();
 
-  toolbarScale_.startFromTo(0.9f, 1.0f, 0.500f, spatialCurve(CurveId::ExpressiveFastSpatial));
-  toolbarOpacity_.startFromTo(0.f, 1.0f, 0.200f, CurveId::ExpressiveEffects);
-  clockOpacity_.startFromTo(0.f, 1.0f, 0.200f, CurveId::ExpressiveEffects);
+  // Enter: one continuous ~300ms crossfade from a clean tonal scrim to the
+  // (optionally blurred) wallpaper, with clock/controls gliding in on staggered springs.
+  enterElapsed_ = 0.f;
+  unlockElapsed_ = 0.f;
+  clockEnterStarted_ = false;
+  toolbarEnterStarted_ = false;
+  clockOpacity_.snap(0.f);
+  toolbarOpacity_.snap(0.f);
+  toolbarScaleSp_.snap(0.90f);
+  toolbarOffsetSp_.snap(24.f);
+  clockScaleSp_.snap(0.94f);
+  clockOffsetSp_.snap(20.f);
+  enterCrossfade_.startFromTo(0.f, 1.f, kEnterDurationSec, CurveId::Linear);
+  exitLift_.snap(0.f);
+  exitScale_.snap(0.f);
   if (profile_.animateBlur && cfg_.blurEnable) {
-    blurT_.startFromTo(0.f, 1.0f, 0.400f, CurveId::ExpressiveEffects);
-    zoomT_.startFromTo(0.f, 1.0f, 0.400f, spatialCurve(CurveId::ExpressiveDefaultSpatial));
+    blurT_.startFromTo(0.f, 1.f, kEnterDurationSec, CurveId::ExpressiveEffects);
   } else {
     blurT_.snap(cfg_.blurEnable ? 1.f : 0.f);
-    zoomT_.snap(cfg_.blurEnable ? 1.f : 0.f);
   }
+  // Extra zoom is a stable target while the entering wallpaper glides 1.03 -> 1.0.
+  zoomT_.snap(cfg_.blurEnable ? 1.f : 0.f);
 }
 
 void Scene::touch(double now) {
@@ -414,11 +440,19 @@ void Scene::beginUnlock(double now) {
   touch(now);
   unlocking_ = true;
   verifying_ = false;
-  blurT_.animateTo(0.f, 0.250f, CurveId::ExpressiveEffects);
-  zoomT_.animateTo(0.f, 0.250f, CurveId::ExpressiveEffects);
-  toolbarOpacity_.animateTo(0.f, 0.200f, CurveId::ExpressiveEffects);
-  toolbarScale_.animateTo(0.9f, 0.200f, CurveId::EmphasizedAccel);
-  clockOpacity_.animateTo(0.f, 0.200f, CurveId::ExpressiveEffects);
+  unlockElapsed_ = 0.f;
+  // Fast crisp diffuse exit (~220ms): alpha dissolves with a gentle upward lift
+  // and a restrained 1.0 -> 1.02 scale, while blur/scrim clear rapidly.
+  blurT_.animateTo(0.f, 0.180f, CurveId::EmphasizedAccel);
+  zoomT_.animateTo(0.f, 0.180f, CurveId::EmphasizedAccel);
+  toolbarOpacity_.animateTo(0.f, kExitDurationSec, CurveId::EmphasizedAccel);
+  toolbarScaleSp_.target = 1.f;
+  toolbarOffsetSp_.target = 0.f;
+  clockOpacity_.animateTo(0.f, kExitDurationSec, CurveId::EmphasizedAccel);
+  clockScaleSp_.target = 1.f;
+  clockOffsetSp_.target = 0.f;
+  exitLift_.startFromTo(0.f, 1.f, kExitDurationSec, CurveId::ExpressiveEffects);
+  exitScale_.startFromTo(0.f, 1.f, kExitDurationSec, CurveId::ExpressiveEffects);
 }
 
 void Scene::wake(double now) {
@@ -429,11 +463,33 @@ void Scene::wake(double now) {
 }
 
 void Scene::stepAll(float dt) {
-  toolbarScale_.advance(dt);
+  if (unlocking_)
+    unlockElapsed_ += dt;
+
+  // Staggered enter reveal: clock first, then toolbar controls.
+  if (started_ && enterElapsed_ < 1.f) {
+    enterElapsed_ += dt;
+    if (!clockEnterStarted_ && enterElapsed_ >= kClockRevealDelaySec) {
+      clockEnterStarted_ = true;
+      clockScaleSp_.target = 1.f;
+      clockOffsetSp_.target = 0.f;
+      clockOpacity_.startFromTo(0.f, 1.f, 0.220f, CurveId::ExpressiveEffects);
+    }
+    if (!toolbarEnterStarted_ && enterElapsed_ >= kToolbarRevealDelaySec) {
+      toolbarEnterStarted_ = true;
+      toolbarScaleSp_.target = 1.f;
+      toolbarOffsetSp_.target = 0.f;
+      toolbarOpacity_.startFromTo(0.f, 1.f, 0.220f, CurveId::ExpressiveEffects);
+    }
+  }
+
   toolbarOpacity_.advance(dt);
   blurT_.advance(dt);
   zoomT_.advance(dt);
   clockOpacity_.advance(dt);
+  enterCrossfade_.advance(dt);
+  exitLift_.advance(dt);
+  exitScale_.advance(dt);
   scrollX_.advance(dt);
   cursorX_.advance(dt);
   hourAngleDeg_.advance(dt);
@@ -461,6 +517,10 @@ void Scene::stepAll(float dt) {
   while (springRem > 0.f) {
     float sub = std::min(springRem, kStep);
     pillSpring_.step(sub);
+    toolbarScaleSp_.step(sub);
+    toolbarOffsetSp_.step(sub);
+    clockScaleSp_.step(sub);
+    clockOffsetSp_.step(sub);
     springRem -= sub;
   }
   if (cfg_.cookie.constantlyRotate && started_ && !unlocking_) {
@@ -504,14 +564,16 @@ void Scene::advance(double now) {
 bool Scene::active() const {
   if (!started_)
     return false;
+  if (unlocking_)
+    return !unlockFinished();
   if (verifying_ || shake_.active() || layoutAnim_.active() || clockTimeAnim_.active() ||
       clockHourAnim_.active() || clockMinAnim_.active())
     return true;
-  if (cfg_.cookie.constantlyRotate && !unlocking_)
+  if (cfg_.cookie.constantlyRotate)
     return true;
-  const Tween *ts[] = {&toolbarScale_, &toolbarOpacity_, &blurT_,        &zoomT_,
-                       &clockOpacity_, &scrollX_,        &cursorX_,      &hourAngleDeg_,
-                       &minuteAngleDeg_};
+  const Tween *ts[] = {&toolbarOpacity_, &blurT_,        &zoomT_,        &clockOpacity_,
+                       &enterCrossfade_, &exitLift_,     &exitScale_,    &scrollX_,
+                       &cursorX_,       &hourAngleDeg_,  &minuteAngleDeg_};
   for (auto *t : ts)
     if (t->running)
       return true;
@@ -519,7 +581,9 @@ bool Scene::active() const {
     if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
       return true;
   }
-  if (!pillSpring_.settled(0.01f))
+  if (!pillSpring_.settled(0.01f) || !toolbarScaleSp_.settled(0.001f) ||
+      !toolbarOffsetSp_.settled(0.02f) || !clockScaleSp_.settled(0.001f) ||
+      !clockOffsetSp_.settled(0.02f))
     return true;
   for (const auto &s : slots_) {
     if (s.dying || s.opacity.running || s.colorT.running || s.death.running ||
@@ -552,7 +616,34 @@ float Scene::zoom() const {
   return 1.f + (ez - 1.f) * std::clamp(zoomT_.val, 0.f, 1.f);
 }
 
+float Scene::enterProgress() const {
+  float t = clamp01(enterCrossfade_.val);
+  return smooth01(t);
+}
+
+float Scene::wallpaperScale() const {
+  return zoom() * (1.03f - 0.03f * enterProgress());
+}
+
 float Scene::clockAlpha() const { return std::clamp(clockOpacity_.val, 0.f, 1.f); }
+
+float Scene::clockScale() const {
+  float s = std::clamp(clockScaleSp_.x, 0.5f, 2.f);
+  return s * (1.f + kExitScaleMax * clamp01(exitScale_.val));
+}
+
+float Scene::clockOffsetY() const {
+  return clockOffsetSp_.x - kExitLiftPx * clamp01(exitLift_.val);
+}
+
+float Scene::toolbarScale() const {
+  float s = std::clamp(toolbarScaleSp_.x, 0.5f, 2.f);
+  return s * (1.f + kExitScaleMax * clamp01(exitScale_.val));
+}
+
+float Scene::toolbarOffsetY() const {
+  return toolbarOffsetSp_.x - kExitLiftPx * clamp01(exitLift_.val);
+}
 
 float Scene::pillWidth() const {
   float w = std::isfinite(pillSpring_.x) ? pillSpring_.x : kMinPillW;

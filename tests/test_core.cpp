@@ -377,8 +377,23 @@ static void testMotionAndScene() {
   double t = 100.0;
   sc.start(t);
   CHECK(sc.active());
+  // Enter crossfade starts from a clean tonal scrim and progresses continuously.
+  CHECK(sc.enterProgress() < 0.01f && sc.wallpaperAlpha() < 0.01f);
+  CHECK(sc.clockAlpha() < 0.01f && sc.toolbarOpacity() < 0.01f);
+  CHECK(std::fabs(sc.wallpaperScale() - sc.zoom() * 1.03f) < 0.01f);
+  t += 1.0 / 60.0;
+  sc.advance(t);
+  CHECK(sc.enterProgress() > 0.f && sc.enterProgress() < 1.f);
+  CHECK(sc.clockAlpha() > 0.f);
+  CHECK(sc.toolbarOpacity() < 0.01f); // controls are staggered behind the clock
+  runFor(sc, t, 0.14);
+  CHECK(sc.enterProgress() > 0.2f && sc.enterProgress() < 0.9f);
+  CHECK(sc.blurAmount() > 0.1f && sc.blurAmount() < 0.99f);
+  CHECK(sc.toolbarOpacity() > 0.f);
   runFor(sc, t, 2.0);
   CHECK(!sc.active()); // zero idle wakeups
+  CHECK(std::fabs(sc.enterProgress() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.wallpaperScale() - sc.zoom()) < 0.01f);
   CHECK(std::fabs(sc.blurAmount() - 1.f) < 0.01f);
   CHECK(std::fabs(sc.zoom() - cfg.extraZoom) < 0.01f);
 
@@ -433,6 +448,36 @@ static void testMotionAndScene() {
   sc.typed(t);
   CHECK(!sc.unlockFailed());
 
+  // Unlock exit: crisp ~220ms diffuse lift + 1.0 -> 1.02 scale, blur/scrim clear.
+  {
+    Scene ex(cfg);
+    double te = 50.0;
+    ex.start(te);
+    runFor(ex, te, 1.0);
+    CHECK(!ex.active());
+    CHECK(std::fabs(ex.clockScale() - 1.f) < 0.01f);
+    CHECK(std::fabs(ex.clockOffsetY()) < 0.1f);
+    CHECK(std::fabs(ex.toolbarOffsetY()) < 0.1f);
+    ex.authResult(true, te);
+    CHECK(ex.unlocking() && !ex.unlockFinished() && ex.active());
+    runFor(ex, te, 0.11);
+    CHECK(!ex.unlockFinished());
+    CHECK(ex.clockAlpha() > 0.05f && ex.clockAlpha() < 0.95f);
+    CHECK(ex.toolbarOpacity() > 0.05f && ex.toolbarOpacity() < 0.95f);
+    CHECK(ex.clockOffsetY() < -1.f && ex.toolbarOffsetY() < -1.f);
+    CHECK(ex.clockScale() > 1.f && ex.clockScale() <= 1.0201f);
+    CHECK(ex.blurAmount() > 0.f && ex.blurAmount() < 1.f);
+    CHECK(ex.scrimAlpha() < cfg.veilOpacity);
+    runFor(ex, te, 0.14);
+    CHECK(ex.unlockFinished());
+    CHECK(!ex.active()); // exits immediately and leaves no idle work
+    CHECK(ex.clockAlpha() < 0.01f && ex.toolbarOpacity() < 0.01f);
+    CHECK(ex.blurAmount() < 0.01f && ex.scrimAlpha() < 0.01f);
+    CHECK(std::fabs(ex.clockOffsetY() + Scene::kExitLiftPx) < 0.5f);
+    CHECK(std::fabs(ex.toolbarOffsetY() + Scene::kExitLiftPx) < 0.5f);
+    CHECK(std::fabs(ex.clockScale() - 1.02f) < 0.005f);
+  }
+
   // Unlock completes cleanly
   sc.submit(t);
   sc.authResult(true, t);
@@ -483,6 +528,21 @@ static void testResponsiveLayouts() {
     CHECK(L.hit(L.powerBtn.cx(), L.powerBtn.cy()) == DockHit::Poweroff);
     CHECK(L.hit(L.rebootBtn.cx(), L.rebootBtn.cy()) == DockHit::Reboot);
     CHECK(L.hit(0.f, 0.f) == DockHit::None);
+  }
+
+  // Dynamic password pill width feeds layout without breaking island containment.
+  {
+    LockMetrics lm;
+    lm.W = 1920.f;
+    lm.H = 1080.f;
+    lm.scale = 1.f;
+    lm.passwordWidth = Scene::kMinPillW;
+    LockLayout compact = makeLockLayout(lm, cfg, 0.f);
+    lm.passwordWidth = Scene::kMaxPillW;
+    LockLayout wide = makeLockLayout(lm, cfg, 0.f);
+    CHECK(wide.passwordBox.w > compact.passwordBox.w + 5.f);
+    CHECK(compact.mainIsland.valid() && wide.mainIsland.valid());
+    CHECK(std::fabs(compact.passwordBox.h - wide.passwordBox.h) < 0.01f);
   }
 
   // Degenerate dimensions: 0x0, negative, NaN

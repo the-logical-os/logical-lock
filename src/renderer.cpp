@@ -96,6 +96,7 @@ uniform float uZoom;
 uniform float uBlurAmt;
 uniform float uHasWall;
 uniform float uHasBlur;
+uniform float uEnter;    // 0 = clean tonal scrim, 1 = full wallpaper layer
 uniform vec4 uVeil;      // Background.qml colLayer0Base + veil alpha
 uniform vec3 uBase;      // Fallback tonal gradient base
 uniform vec3 uBaseAccent;// Fallback tonal gradient accent
@@ -103,7 +104,9 @@ uniform vec2 uRes;
 in vec2 vUv;
 out vec4 o;
 void main() {
-  float z = max(uZoom, 1.0);
+  float enter = clamp(uEnter, 0.0, 1.0);
+  // Entering wallpaper settles subtly from 1.03 -> 1.0 scale.
+  float z = max(uZoom, 1.0) * mix(1.03, 1.0, enter);
   vec2 c = (vUv - 0.5) / z + 0.5;
   vec2 aspect = vec2(uRes.x / max(uRes.y, 1.0), 1.0);
   float dist = length((vUv - 0.5) * aspect);
@@ -113,8 +116,10 @@ void main() {
   vec3 sharp = texture(uWall, (c - 0.5) * uCover + 0.5).rgb;
   vec3 blur = uHasBlur > 0.5 ? texture(uBlur, c).rgb : sharp;
   vec3 wallCol = mix(sharp, blur, clamp(uBlurAmt, 0.0, 1.0));
-  vec3 col = mix(fallback, wallCol, uHasWall);
-  col = mix(col, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
+  vec3 endCol = mix(fallback, wallCol, uHasWall);
+  endCol = mix(endCol, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
+  // Single continuous crossfade from clean tonal scrim to wallpaper layer.
+  vec3 col = mix(fallback, endCol, enter);
   o = vec4(col, 1.0);
 }
 )";
@@ -1104,6 +1109,7 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   setU1(pComp_, "uBlurAmt", S.blurAmount());
   setU1(pComp_, "uHasWall", hasWall ? 1.f : 0.f);
   setU1(pComp_, "uHasBlur", hasBlur ? 1.f : 0.f);
+  setU1(pComp_, "uEnter", S.enterProgress());
   setU4(pComp_, "uVeil", ac.colLayer0Base.r, ac.colLayer0Base.g, ac.colLayer0Base.b, S.scrimAlpha());
   glUniform3f(glGetUniformLocation(pComp_, "uBase"), pal.background.r, pal.background.g,
               pal.background.b);
@@ -1337,22 +1343,23 @@ void Renderer::drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceCol
   // CookieQuote (Cookie style draws a shadowed secondaryContainer pill below cookie)
   if (cfg.quoteEnable && !cfg.quoteText.empty() && L.clock.quoteBox.valid()) {
     const Box &qb = L.clock.quoteBox;
+    const float qy = qb.cy() + S.clockOffsetY() * u;
     if (cfg.clockStyle == ClockStyle::Cookie) {
-      drawRRect(W, H, qb.cx(), qb.cy(), qb.w * 0.5f, qb.h * 0.5f, 12.f * u,
+      drawRRect(W, H, qb.cx(), qy, qb.w * 0.5f, qb.h * 0.5f, 12.f * u,
                 ac.colSecondaryContainer, ac.colShadow, 2.f * u, 12.f * u, 0.f, {0, 0, 0, 0}, 0.f,
                 alpha);
       float contentW = inkW(out.quoteIcon) + inkW(out.quoteText) + 4.f * u;
       float startX = qb.cx() - contentW * 0.5f;
-      Xform xf{qb.cx(), qb.cy(), 1.f, 0.f};
+      Xform xf{qb.cx(), qy, 1.f, 0.f};
       blitText(pText_, out.quoteIcon, startX - texPad(out.quoteIcon),
-               qb.cy() - float(out.quoteIcon.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
+               qy - float(out.quoteIcon.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
       blitText(pText_, out.quoteText,
                startX + inkW(out.quoteIcon) + 4.f * u - texPad(out.quoteText),
-               qb.cy() - float(out.quoteText.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
+               qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
     } else {
-      Xform xf{qb.cx(), qb.cy(), 1.f, 0.f};
+      Xform xf{qb.cx(), qy, 1.f, 0.f};
       blitTextRaised(pText_, out.quoteText, qb.cx() - float(out.quoteText.w) * 0.5f,
-                     qb.cy() - float(out.quoteText.h) * 0.5f, xf, ac.colOnLayer0, ac.colShadow,
+                     qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnLayer0, ac.colShadow,
                      alpha, u, W, H);
     }
   }
@@ -1366,10 +1373,18 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
   const LockConfig &cfg = *fi.cfg;
   const CookieConfig &ck = cfg.cookie;
 
-  const float size = std::min(box.w, box.h);
+  const float clkScale = S.clockScale();
+  const float clkY = S.clockOffsetY() * u;
+  Box sb = box;
+  sb.w = box.w * clkScale;
+  sb.h = box.h * clkScale;
+  sb.x = box.cx() - sb.w * 0.5f;
+  sb.y = box.cy() - sb.h * 0.5f + clkY;
+
+  const float size = std::min(sb.w, sb.h);
   const float uClk = size / 230.f;
   const float rad = size * 0.5f;
-  const float cx = box.cx(), cy = box.cy();
+  const float cx = sb.cx(), cy = sb.cy();
   const float pad = 20.f * uClk;
   const float qSize = (rad + pad) * 2.f;
 
@@ -1513,13 +1528,13 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
       blitText(pText_, tx, bx + (bSz - float(tx.w)) * 0.5f, by + (bSz - float(tx.h)) * 0.5f, xf,
                fg, alpha, W, H);
     };
-    drawBubble(box.x, box.y, PwPentagon, ac.colTertiaryContainer, ac.colOnTertiaryContainer,
+    drawBubble(sb.x, sb.y, PwPentagon, ac.colTertiaryContainer, ac.colOnTertiaryContainer,
                out.dayBubble, fi.dayNumText);
-    drawBubble(box.x + box.w - bSz, box.y + box.h - bSz, PwCookiePill, ac.colSecondaryContainer,
+    drawBubble(sb.x + sb.w - bSz, sb.y + sb.h - bSz, PwCookiePill, ac.colSecondaryContainer,
                ac.colOnSecondaryContainer, out.monthBubble, fi.monthNumText);
   } else if (ck.dateStyle == "rect") {
     float rw = 45.f * uClk, rh = 30.f * uClk;
-    float rcx = box.x + box.w - 10.f * uClk - rw * 0.5f;
+    float rcx = sb.x + sb.w - 10.f * uClk - rw * 0.5f;
     float rcy = cy;
     drawRRect(W, H, rcx, rcy, rw * 0.5f, rh * 0.5f, 12.f * uClk, ac.cookieRectDateBg,
               {0, 0, 0, 0}, 0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
@@ -1558,7 +1573,6 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
                ang + kPi * 0.5f);
     }
   }
-  (void)u;
 }
 
 void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
@@ -1571,7 +1585,9 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
   const float dateGap = preset.dateGapPx * sizeMul * u;
   Rgba fg = clockColor(*fi.pal, cfg.digital.colorRole);
   Rgba dateFg = withAlpha(fg, 0.86f);
-  Xform xf{box.cx(), box.cy(), 1.f, 0.f};
+  const float clkScale = S.clockScale();
+  const float clkY = S.clockOffsetY() * u;
+  Xform xf{box.cx(), box.cy(), clkScale, clkY};
 
   float y = box.y;
   if (preset.layout == ClockPresetLayout::Stacked) {
@@ -1619,8 +1635,10 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
 
     float divX = startX + inkW(out.clockTime) + sideGap + dividerW * 0.5f;
     float divH = std::max(sideColH + 8.f * u, inkH(out.clockTime) * 0.68f);
-    drawRRect(W, H, divX, box.cy(), dividerW * 0.5f, divH * 0.5f, dividerW * 0.5f,
-              withAlpha(fg, 0.42f), {0, 0, 0, 0}, 0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
+    float divCx = box.cx() + (divX - box.cx()) * clkScale;
+    drawRRect(W, H, divCx, box.cy() + clkY, dividerW * 0.5f * clkScale,
+              divH * 0.5f * clkScale, dividerW * 0.5f * clkScale, withAlpha(fg, 0.42f),
+              {0, 0, 0, 0}, 0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
 
     float sideX = divX + dividerW * 0.5f + sideGap;
     float sideY = box.cy() - sideColH * 0.5f;
@@ -1652,11 +1670,11 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
 void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
                             int H, float scale, float u, LockLayout &L) {
   (void)scale;
-  (void)u;
   const Scene &S = *fi.scene;
   const LockConfig &cfg = *fi.cfg;
   const float tbAlpha = std::clamp(S.toolbarOpacity(), 0.f, 1.f);
   const float tbScale = std::max(0.5f, S.toolbarScale());
+  const float tbY = S.toolbarOffsetY() * u;
   if (tbAlpha <= 0.002f)
     return;
 
@@ -1668,15 +1686,15 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
   auto drawIslandBg = [&](const Box &b) {
     if (!b.valid())
       return;
-    drawRRect(W, H, b.cx(), b.cy(), b.w * 0.5f * tbScale, b.h * 0.5f * tbScale, barR * tbScale,
-              ac.colSurfaceContainer, ac.colShadow, 1.f * ub, shSigma, 1.f * ub, noCol, 0.f,
-              tbAlpha);
+    drawRRect(W, H, b.cx(), b.cy() + tbY, b.w * 0.5f * tbScale, b.h * 0.5f * tbScale,
+              barR * tbScale, ac.colSurfaceContainer, ac.colShadow, 1.f * ub, shSigma, 1.f * ub,
+              noCol, 0.f, tbAlpha);
   };
 
   // ---- 1. Left Island (Username + Keyboard layout) ----
   if (L.leftIsland.valid()) {
     drawIslandBg(L.leftIsland);
-    Xform xf{L.leftIsland.cx(), L.leftIsland.cy(), tbScale, 0.f};
+    Xform xf{L.leftIsland.cx(), L.leftIsland.cy(), tbScale, tbY};
 
     updateSymbol(out.userIcon, "account_circle", 22.f * ub, true);
     float uStartX = L.userPair.x + 10.f * ub;
@@ -1702,9 +1720,9 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
       float cw = inkW(out.capsBadge) + 8.f * ub;
       float ch = inkH(out.capsBadge) + 4.f * ub;
       float scx = L.leftIsland.cx() + (cx + cw * 0.5f - L.leftIsland.cx()) * tbScale;
-      drawRRect(W, H, scx, L.layoutPair.cy(), cw * 0.5f * tbScale, ch * 0.5f * tbScale,
-                6.f * ub * tbScale, ac.colSecondaryContainer, noCol, 0.f, 0.f, 0.f, noCol, 0.f,
-                tbAlpha);
+      float scy = L.leftIsland.cy() + tbY + (L.layoutPair.cy() - L.leftIsland.cy()) * tbScale;
+      drawRRect(W, H, scx, scy, cw * 0.5f * tbScale, ch * 0.5f * tbScale, 6.f * ub * tbScale,
+                ac.colSecondaryContainer, noCol, 0.f, 0.f, 0.f, noCol, 0.f, tbAlpha);
       blitText(pText_, out.capsBadge, cx + 4.f * ub - texPad(out.capsBadge),
                L.layoutPair.cy() - float(out.capsBadge.h) * 0.5f, xf, ac.colOnSecondaryContainer,
                tbAlpha, W, H);
@@ -1714,7 +1732,7 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
   // ---- 2. Main Island (optional fingerprint + passwordBox + confirmButton) ----
   if (L.mainIsland.valid()) {
     drawIslandBg(L.mainIsland);
-    Xform xf{L.mainIsland.cx(), L.mainIsland.cy(), tbScale, 0.f};
+    Xform xf{L.mainIsland.cx(), L.mainIsland.cy(), tbScale, tbY};
 
     if (fi.fingerprintsConfigured && L.fingerprint.valid()) {
       updateSymbol(out.fpIcon, "fingerprint", 23.f * ub, true);
@@ -1745,7 +1763,7 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
                tbAlpha, W, H);
     } else {
       drawPasswordChars(out, fi, ac, W, H, scale, ub, L.passwordBox, tbAlpha, tbScale,
-                        L.mainIsland.cx(), L.mainIsland.cy());
+                        L.mainIsland.cx(), L.mainIsland.cy(), tbY);
     }
 
     // Confirm button (colPrimary, disabled 0.4 opacity while verifying)
@@ -1774,7 +1792,7 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
   // ---- 3. Right Island (Battery + Sleep + Poweroff + Reboot) ----
   if (L.rightIsland.valid()) {
     drawIslandBg(L.rightIsland);
-    Xform xf{L.rightIsland.cx(), L.rightIsland.cy(), tbScale, 0.f};
+    Xform xf{L.rightIsland.cx(), L.rightIsland.cy(), tbScale, tbY};
 
     if (fi.batteryAvailable && L.batteryPair.valid()) {
       updateSymbol(out.batIcon, fi.batteryCharging ? "bolt" : "battery_android_full", 22.f * ub,
@@ -1816,7 +1834,8 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
 
 void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
                                  int W, int H, float scale, float uBar, const Box &passBox,
-                                 float tbAlpha, float tbScale, float pivotX, float pivotY) {
+                                 float tbAlpha, float tbScale, float pivotX, float pivotY,
+                                 float offsetY) {
   (void)out;
   (void)fi;
   (void)scale;
@@ -1827,7 +1846,7 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   const float dotDiameter = Scene::kShapeTargetSize * uBar * tbScale;
 
   float bx = pivotX + (passBox.x - pivotX) * tbScale;
-  float by = pivotY + (passBox.y - pivotY) * tbScale;
+  float by = pivotY + (passBox.y - pivotY) * tbScale + offsetY;
   float bw = passBox.w * tbScale;
   float bh = passBox.h * tbScale;
 

@@ -140,7 +140,7 @@ private:
                     float scale, float u, LockLayout &L);
   void drawPasswordChars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
                          int H, float scale, float uBar, const Box &passBox, float tbAlpha,
-                         float tbScale, float pivotX, float pivotY);
+                         float tbScale, float pivotX, float pivotY, float offsetY);
   void drawNotifications(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
                          int H, float scale, float u);
 
