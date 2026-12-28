@@ -1,4 +1,5 @@
 #include "config.h"
+#include "clock_presets.h"
 #include "json.h"
 
 #include <algorithm>
@@ -72,6 +73,64 @@ void syncAliases(LockConfig &c) {
   c.morphShapes = c.materialShapeChars;
   c.backgroundBlur = c.blurEnable ? std::clamp(c.blurRadius / 100.f, 0.f, 1.f) : 0.f;
   c.backgroundScrim = std::clamp(c.veilOpacity, 0.f, 0.9f);
+  c.digital.preset = digitalClockPresetById(c.digital.preset).id;
+  c.digital.size = normalizeDigitalSize(c.digital.size);
+  c.digital.colorRole = normalizeClockColorRole(c.digital.colorRole);
+  c.clockColorRole = c.digital.colorRole;
+}
+
+std::string sizeIdFromLegacyPx(double px) {
+  if (!std::isfinite(px))
+    return "medium";
+  if (px < 75.0)
+    return "small";
+  if (px > 115.0)
+    return "large";
+  return "medium";
+}
+
+void applyDigitalJson(const Json *dg, LockConfig &c, std::string_view legacyStyle) {
+  bool hasPreset = false;
+  if (dg && dg->type == Json::Obj) {
+    if (const Json *pr = dg->find("preset"); pr && pr->type == Json::Str) {
+      c.digital.preset = digitalClockPresetById(pr->s).id;
+      hasPreset = true;
+    } else if (const Json *cp = dg->find("clockPreset"); cp && cp->type == Json::Str) {
+      c.digital.preset = digitalClockPresetById(cp->s).id;
+      hasPreset = true;
+    }
+    if (!hasPreset) {
+      if (legacyStyle == "stacked" || legacyStyle == "stacked_bold" || legacyStyle == "side" ||
+          legacyStyle == "compact" || legacyStyle == "tall" || legacyStyle == "condensed") {
+        c.digital.preset = digitalClockPresetById(legacyStyle).id;
+      } else if (const Json *vert = dg->find("vertical"); vert && vert->type == Json::Bool) {
+        c.digital.preset = vert->b ? "stacked_bold" : "clean_horizontal";
+      }
+    }
+    if (const Json *sz = dg->find("size"); sz && sz->type == Json::Str) {
+      c.digital.size = normalizeDigitalSize(sz->s);
+    } else if (const Json *fs = dg->path("font.size"); fs && fs->type == Json::Num) {
+      c.digital.size = sizeIdFromLegacyPx(fs->n);
+    }
+    if (const Json *cr = dg->find("colorRole"); cr && cr->type == Json::Str) {
+      c.digital.colorRole = normalizeClockColorRole(cr->s);
+    } else if (const Json *col = dg->find("color"); col && col->type == Json::Str) {
+      c.digital.colorRole = normalizeClockColorRole(col->s);
+    }
+    c.digital.showDate = dg->boolean("showDate", c.digital.showDate);
+    if (dg->find("animateChange"))
+      c.digital.animateChange = dg->boolean("animateChange", c.digital.animateChange);
+    else if (dg->find("animateTimeChange"))
+      c.digital.animateChange = dg->boolean("animateTimeChange", c.digital.animateChange);
+    if (const Json *fam = dg->path("font.family"); fam && fam->type == Json::Str) {
+      std::string cleaned = sanitizeTextField(fam->s, 128);
+      if (!cleaned.empty())
+        c.clockFont = cleaned;
+    }
+  } else if (legacyStyle == "stacked" || legacyStyle == "stacked_bold" || legacyStyle == "side" ||
+             legacyStyle == "compact" || legacyStyle == "tall" || legacyStyle == "condensed") {
+    c.digital.preset = digitalClockPresetById(legacyStyle).id;
+  }
 }
 
 void applySystemJson(const Json &j, LockConfig &c) {
@@ -132,18 +191,7 @@ void applyWidgetsClockJson(const Json &j, LockConfig &c) {
     c.cookie.hourMarks = ck->boolean("hourMarks", c.cookie.hourMarks);
   }
   if (const Json *dg = clk->find("digital"); dg && dg->type == Json::Obj) {
-    c.digital.vertical = dg->boolean("vertical", c.digital.vertical);
-    c.digital.showDate = dg->boolean("showDate", c.digital.showDate);
-    c.digital.animateChange = dg->boolean("animateChange", c.digital.animateChange);
-    std::string fam = dg->str("font.family", "");
-    if (!fam.empty())
-      c.clockFont = sanitizeTextField(fam, 128);
-    double fs = dg->num("font.size", c.digital.fontSize);
-    c.digital.fontSize = float(std::clamp(fs, 40.0, 300.0));
-    c.digital.fontWeight = std::clamp(int(dg->num("font.weight", c.digital.fontWeight)), 1, 1000);
-    c.digital.fontWidth = std::clamp(int(dg->num("font.width", c.digital.fontWidth)), 25, 200);
-    c.digital.fontRoundness =
-        std::clamp(int(dg->num("font.roundness", c.digital.fontRoundness)), 0, 100);
+    applyDigitalJson(dg, c, st);
   }
   if (const Json *qt = clk->find("quote"); qt && qt->type == Json::Obj) {
     c.quoteEnable = qt->boolean("enable", c.quoteEnable);
@@ -174,42 +222,20 @@ void applyLockJson(const Json &j, LockConfig &c) {
     if (!cleaned.empty())
       c.clockFont = cleaned;
   }
-  c.clockColorRole = allowStr(j.str("clock.color", c.clockColorRole),
-                              {"primary", "on_surface", "secondary", "tertiary"},
-                              c.clockColorRole);
+  if (const Json *col = j.path("clock.color"); col && col->type == Json::Str)
+    c.digital.colorRole = normalizeClockColorRole(col->s);
+  c.clockColorRole = c.digital.colorRole;
 
-  // Digital clock options (+ legacy clock.variableAxes / weight / width / round)
-  if (const Json *dg = j.path("clock.digital"); dg && dg->type == Json::Obj) {
-    c.digital.vertical = dg->boolean("vertical", c.digital.vertical);
-    c.digital.showDate = dg->boolean("showDate", c.digital.showDate);
-    c.digital.animateChange = dg->boolean("animateChange", c.digital.animateChange);
-    c.digital.variableAxes = dg->boolean("variableAxes", c.digital.variableAxes);
-    if (const Json *fam = dg->path("font.family"); fam && fam->type == Json::Str) {
-      std::string cleaned = sanitizeTextField(fam->s, 128);
-      if (!cleaned.empty())
-        c.clockFont = cleaned;
-    }
-    c.digital.fontSize =
-        float(std::clamp(dg->num("font.size", c.digital.fontSize), 40.0, 300.0));
-    c.digital.fontWeight =
-        std::clamp(int(dg->num("font.weight", c.digital.fontWeight)), 1, 1000);
-    c.digital.fontWidth = std::clamp(int(dg->num("font.width", c.digital.fontWidth)), 25, 200);
-    c.digital.fontRoundness =
-        std::clamp(int(dg->num("font.roundness", c.digital.fontRoundness)), 0, 100);
+  // Digital clock preset model (+ legacy clock.preset / clock.style / vertical / font.size mapping)
+  const Json *dg = j.path("clock.digital");
+  applyDigitalJson(dg, c, st);
+  if (const Json *topPreset = j.path("clock.preset"); topPreset && topPreset->type == Json::Str) {
+    if (!dg || (!dg->find("preset") && !dg->find("clockPreset")))
+      c.digital.preset = digitalClockPresetById(topPreset->s).id;
   }
-  if (j.path("clock.variableAxes"))
-    c.digital.variableAxes = j.boolean("clock.variableAxes", c.digital.variableAxes);
-  if (const Json *w = j.path("clock.weight"); w && w->type == Json::Num && w->n >= 1.0)
-    c.digital.fontWeight = std::clamp(int(w->n), 1, 1000);
-  if (const Json *wd = j.path("clock.width"); wd && wd->type == Json::Num && wd->n >= 25.0)
-    c.digital.fontWidth = std::clamp(int(wd->n), 25, 200);
-  if (const Json *rd = j.path("clock.round"); rd && rd->type == Json::Num)
-    c.digital.fontRoundness = std::clamp(int(rd->n), 0, 100);
   if (const Json *sz = j.path("clock.size"); sz && sz->type == Json::Num && sz->n > 0.0) {
-    if (sz->n >= 40.0)
-      c.digital.fontSize = float(std::clamp(sz->n, 40.0, 300.0));
-    else
-      c.digital.fontSize = float(std::clamp(90.0 * sz->n, 40.0, 300.0));
+    if (!dg || !dg->find("size"))
+      c.digital.size = sizeIdFromLegacyPx(sz->n >= 40.0 ? sz->n : 90.0 * sz->n);
   }
 
   // Cookie clock options

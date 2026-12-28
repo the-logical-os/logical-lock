@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "clock_presets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1159,20 +1160,22 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   // Measure optional quote & status row sizes for ClockLayout.
   float clockW = 230.f * u, clockH = 230.f * u;
   if (cfg.clockStyle == ClockStyle::Digital) {
+    const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
+    const bool isStacked = (preset.layout == ClockPresetLayout::Stacked);
     FontSpec df;
-    df.family = cfg.clockFont;
-    df.px = std::max(16.f, cfg.digital.fontSize * u);
-    df.weight = cfg.digital.fontWeight;
-    df.width = cfg.digital.fontWidth;
-    df.round = cfg.digital.fontRoundness;
-    df.variable = cfg.digital.variableAxes;
+    df.family = preset.preferredFont;
+    df.px = std::max(16.f, preset.basePx * digitalSizeMultiplier(cfg.digital.size) * u);
+    df.weight = preset.weight;
+    df.width = preset.width;
+    df.round = preset.roundness;
+    df.variable = true;
     df.tabularDigits = true;
     df.padding = 4;
-    if (cfg.digital.vertical) {
+    if (isStacked) {
       updateText(out.clockHour, fi.clockHourText, df);
       updateText(out.clockMin, fi.clockMinText, df);
       clockW = float(std::max(out.clockHour.w, out.clockMin.w));
-      clockH = float(out.clockHour.h + out.clockMin.h) - 36.f * u;
+      clockH = float(out.clockHour.h + out.clockMin.h) + df.px * preset.lineGapRatio;
     } else {
       updateText(out.clockTime, fi.clockTimeText, df);
       clockW = float(out.clockTime.w);
@@ -1181,13 +1184,13 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
     if (cfg.digital.showDate && !fi.dateLongText.empty()) {
       FontSpec ddf;
       ddf.family = cfg.fontExpressive;
-      ddf.px = std::max(11.f, 20.f * u);
+      ddf.px = std::max(11.f, preset.datePx * u);
       ddf.weight = 350;
       ddf.variable = false;
       ddf.padding = 3;
       updateText(out.dateLong, fi.dateLongText, ddf);
       clockW = std::max(clockW, float(out.dateLong.w));
-      clockH += float(out.dateLong.h) - 10.f * u;
+      clockH += float(out.dateLong.h) + preset.dateGapPx * u;
     }
   }
 
@@ -1539,13 +1542,16 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
                                 int W, int H, float scale, float u, const Box &box, float alpha) {
   (void)scale;
   const LockConfig &cfg = *fi.cfg;
-  Rgba fg = ac.colOnLayer0;
+  const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
+  Rgba fg = clockColor(*fi.pal, cfg.digital.colorRole);
   Xform xf{box.cx(), box.cy(), 1.f, 0.f};
   float y = box.y;
-  if (cfg.digital.vertical) {
+  if (preset.layout == ClockPresetLayout::Stacked) {
+    float lineGap = std::max(2.f * u, preset.basePx * digitalSizeMultiplier(cfg.digital.size) * u *
+                                          preset.lineGapRatio);
     blitTextRaised(pText_, out.clockHour, box.cx() - float(out.clockHour.w) * 0.5f, y, xf, fg,
                    ac.colShadow, alpha, u, W, H);
-    y += float(out.clockHour.h) - 36.f * u;
+    y += float(out.clockHour.h) + lineGap;
     blitTextRaised(pText_, out.clockMin, box.cx() - float(out.clockMin.w) * 0.5f, y, xf, fg,
                    ac.colShadow, alpha, u, W, H);
     y += float(out.clockMin.h);
@@ -1555,7 +1561,7 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
     y += float(out.clockTime.h);
   }
   if (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex) {
-    y -= 10.f * u;
+    y += preset.dateGapPx * u;
     blitTextRaised(pText_, out.dateLong, box.cx() - float(out.dateLong.w) * 0.5f, y, xf, fg,
                    ac.colShadow, alpha, u, W, H);
   }

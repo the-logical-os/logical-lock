@@ -110,14 +110,11 @@ struct CookieConfig {
 };
 
 struct DigitalConfig {
-  bool vertical = false;
+  std::string preset = "stacked_bold";  // curated preset ID
+  std::string size = "medium";          // small | medium | large
+  std::string colorRole = "on_surface"; // primary | on_surface | secondary | tertiary
   bool showDate = true;
   bool animateChange = true;
-  float fontSize = 90.f;                // logical px, 40..300
-  int fontWeight = 350;                 // 1..1000
-  int fontWidth = 100;                  // 25..200
-  int fontRoundness = 0;                // 0..100
-  bool variableAxes = true;
 };
 
 struct LockConfig {

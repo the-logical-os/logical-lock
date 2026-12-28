@@ -11,6 +11,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "clock_presets.h"
 #include "config.h"
 #include "json.h"
 #include "layout.h"
@@ -134,21 +135,55 @@ static void testJsonAndConfig() {
 
   CHECK(parseConfigJson(R"({
     "clock":{"style":"cookie","cookie":{"sides":999,"dialNumberStyle":"bogus"},
-             "digital":{"font":{"size":-50,"weight":99999,"width":1,"roundness":999}}},
+             "digital":{"preset":"nonexistent_preset","size":"huge","colorRole":"neon"}},
     "background":{"blur":{"enable":true,"radius":500,"extraZoom":-2},"veilOpacity":5.0},
     "input":{"idleTimeout":0}
   })", cfg));
   CHECK(cfg.clockStyle == ClockStyle::Cookie);
   CHECK(cfg.cookie.sides == 40);
   CHECK(cfg.cookie.dialNumberStyle == "full"); // rejected bogus enum
-  CHECK(cfg.digital.fontSize == 40.f);
-  CHECK(cfg.digital.fontWeight == 1000);
-  CHECK(cfg.digital.fontWidth == 25);
-  CHECK(cfg.digital.fontRoundness == 100);
+  CHECK(cfg.digital.preset == kDefaultDigitalPresetId);
+  CHECK(cfg.digital.size == "medium");
+  CHECK(cfg.digital.colorRole == "on_surface");
+  CHECK(cfg.clockColorRole == "on_surface");
   CHECK(cfg.blurRadius == 100.f);
   CHECK(cfg.extraZoom == 1.f);
   CHECK(cfg.veilOpacity == 0.9f);
   CHECK(cfg.idleTimeoutSec == 2.0);
+
+  // All 7 curated digital clock presets parse cleanly
+  size_t presetCount = 0;
+  const ClockPresetSpec *presets = digitalClockPresets(presetCount);
+  CHECK(presetCount == 7);
+  for (size_t i = 0; i < presetCount; ++i) {
+    LockConfig pc;
+    std::string json = std::string(R"({"clock":{"style":"digital","digital":{"preset":")") +
+                       presets[i].id +
+                       R"(","size":"large","colorRole":"primary","showDate":false,"animateChange":false}}})";
+    CHECK(parseConfigJson(json, pc));
+    CHECK(pc.digital.preset == presets[i].id);
+    CHECK(pc.digital.size == "large");
+    CHECK(pc.digital.colorRole == "primary");
+    CHECK(pc.clockColorRole == "primary");
+    CHECK(!pc.digital.showDate);
+    CHECK(!pc.digital.animateChange);
+  }
+  CHECK(digitalClockPresetById("bogus_id").id == std::string(kDefaultDigitalPresetId));
+  CHECK(digitalClockPresetById("condensed").id == std::string("tall_condensed"));
+  CHECK(digitalClockPresetById("side").id == std::string("editorial_side"));
+
+  // Legacy lock.json without clock.digital.preset migrates gracefully
+  {
+    LockConfig leg;
+    CHECK(parseConfigJson(R"({"clock":{"style":"digital","digital":{"vertical":false,"font":{"size":60}}}})", leg));
+    CHECK(leg.digital.preset == "clean_horizontal");
+    CHECK(leg.digital.size == "small");
+
+    LockConfig leg2;
+    CHECK(parseConfigJson(R"({"clock":{"style":"digital","digital":{"vertical":true,"font":{"size":150}}}})", leg2));
+    CHECK(leg2.digital.preset == "stacked_bold");
+    CHECK(leg2.digital.size == "large");
+  }
 
   // loadConfigSafe / loadPaletteSafe with temp XDG dirs
   std::string tmpRoot =
