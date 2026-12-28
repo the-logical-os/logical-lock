@@ -165,4 +165,18 @@ if(BUILD_TESTING)
     target_compile_options(test_core PRIVATE ${WARN})
     target_link_libraries(test_core PRIVATE logical_lock_core)
     add_test(NAME test_core COMMAND test_core)
+
+    if(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN)
+        add_executable(test_clock_picker tests/test_clock_picker.cpp)
+        target_include_directories(test_clock_picker PRIVATE src)
+        target_compile_options(test_clock_picker PRIVATE ${WARN})
+        target_link_libraries(test_clock_picker PRIVATE
+            logical-settings::plugin-api
+            logical-ui::logical-ui
+            PkgConfig::CAIRO
+            ${CMAKE_DL_LIBS})
+        add_dependencies(test_clock_picker logical-lock-clock-picker)
+        add_test(NAME test_clock_picker
+                 COMMAND test_clock_picker "$<TARGET_FILE:logical-lock-clock-picker>")
+    endif()
 endif()
