@@ -390,6 +390,12 @@ static void testResponsiveLayouts() {
     CHECK(L.hit(nan, nan) == DockHit::None);
   }
 
+  // Responsive unit matches dialed-down ii/ logical proportions
+  CHECK(std::fabs(responsiveUnit(1920.f, 1080.f) - 0.88f) < 0.005f);
+  CHECK(responsiveUnit(3440.f, 1440.f) < 1.02f && responsiveUnit(3440.f, 1440.f) > 0.98f);
+  CHECK(responsiveUnit(1080.f, 1920.f) < 0.90f);
+  CHECK(std::fabs(responsiveUnit(640.f, 480.f) - 0.50f) < 0.005f);
+
   // No right island when showPower == false and no battery
   LockConfig noPow = cfg;
   noPow.showPower = false;

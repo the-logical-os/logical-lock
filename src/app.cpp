@@ -1,4 +1,5 @@
 #include "app.h"
+#include "clock_presets.h"
 #include "xkb_layout.h"
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -1183,12 +1184,15 @@ FrameInfo App::makeFrameInfo() {
   int safeDay = std::clamp(lt.tm_mday, 1, 31);
   int safeMon = std::clamp(lt.tm_mon + 1, 1, 12);
   char hh[16] = {}, mm[16] = {}, ampm[16] = {}, longDate[96] = {};
+  char weekday[48] = {}, shortDate[48] = {};
   char dayNum[16] = {}, monthNum[16] = {}, rectDay[16] = {}, borderDate[48] = {};
   strftime(hh, sizeof hh, cfg_.hour24 ? "%H" : "%I", &lt);
   strftime(mm, sizeof mm, "%M", &lt);
   if (!cfg_.hour24)
     strftime(ampm, sizeof ampm, "%p", &lt);
   strftime(longDate, sizeof longDate, "%A, %d/%m", &lt);
+  strftime(weekday, sizeof weekday, "%A", &lt);
+  strftime(shortDate, sizeof shortDate, "%d %b", &lt);
   std::snprintf(dayNum, sizeof dayNum, "%d", safeDay);
   std::snprintf(monthNum, sizeof monthNum, "%02d", safeMon);
   std::snprintf(rectDay, sizeof rectDay, "%02d", safeDay);
@@ -1199,6 +1203,8 @@ FrameInfo App::makeFrameInfo() {
   fi.clockAmPmText = ampm;
   fi.clockTimeText = std::string(hh) + ":" + mm + (cfg_.hour24 ? "" : std::string(" ") + ampm);
   fi.dateLongText = longDate;
+  fi.dateWeekdayText = weekday;
+  fi.dateShortText = shortDate;
   fi.dayNumText = dayNum;
   fi.monthNumText = monthNum;
   fi.rectDayText = rectDay;
@@ -1218,6 +1224,7 @@ FrameInfo App::makeFrameInfo() {
   fi.passwordEmpty = pw_.empty();
   fi.notifications = notifications_;
   scene_->setClockTime(lt.tm_hour, lt.tm_min);
+  scene_->setDigitalClockText(fi.clockTimeText, fi.clockHourText, fi.clockMinText);
   lastMinute_ = lt.tm_min;
   lastSecond_ = lt.tm_sec;
   return fi;
@@ -1345,9 +1352,11 @@ int App::runSelfCheck() {
   bool ok = true;
   bool cfgOk = loadConfigSafe(cfg_);
   bool palOk = loadPaletteSafe(pal_);
-  std::printf("[check] config: %s (style=%s, blur=%s/%.0f, zoom=%.2f, veil=%.2f, shapeChars=%d)\n",
+  std::printf("[check] config: %s (style=%s, preset=%s, size=%s, color=%s, blur=%s/%.0f, zoom=%.2f, veil=%.2f, shapeChars=%d)\n",
               cfgOk ? "ok" : "fallback-defaults",
               cfg_.clockStyle == ClockStyle::Cookie ? "cookie" : "digital",
+              cfg_.digital.preset.c_str(), cfg_.digital.size.c_str(),
+              cfg_.digital.colorRole.c_str(),
               cfg_.blurEnable ? "on" : "off", cfg_.blurRadius, cfg_.extraZoom, cfg_.veilOpacity,
               cfg_.materialShapeChars ? 1 : 0);
   std::printf("[check] palette: %s\n", palOk ? "loaded" : "default-baseline");
@@ -1375,16 +1384,20 @@ int App::runSelfCheck() {
   std::printf("[check] notifications: %zu group(s) from %s (enabled=%d)\n", groups.size(),
               nPath.c_str(), cfg_.showNotifications ? 1 : 0);
 
-  // Responsive layout check across required aspect ratios + 0x0.
+  // Responsive layout & scale metrics check across required aspect ratios + 0x0.
   const struct {
     float w, h, s;
     const char *label;
   } modes[] = {
-      {1920, 1080, 1.0f, "16:9 1080p"},   {1920, 1200, 1.0f, "16:10 1200p"},
-      {3440, 1440, 1.0f, "21:9 UWQHD"},   {5120, 1440, 1.0f, "32:9 DQHD"},
-      {1080, 1920, 1.0f, "9:16 portrait"}, {640, 480, 1.0f, "640x480"},
-      {1920, 1080, 1.25f, "1080p@1.25x"}, {0, 0, 1.0f, "0x0"},
+      {1920, 1080, 1.0f, "16:9 1080p"},    {1920, 1200, 1.0f, "16:10 1200p"},
+      {2560, 1440, 1.0f, "16:9 1440p"},    {3440, 1440, 1.0f, "21:9 UWQHD"},
+      {5120, 1440, 1.0f, "32:9 DQHD"},     {1080, 1920, 1.0f, "9:16 portrait"},
+      {640, 480, 1.0f, "640x480"},         {1920, 1080, 2.0f, "4K@2.0x"},
+      {1920, 1080, 1.25f, "1080p@1.25x"},  {0, 0, 1.0f, "0x0"},
   };
+  std::printf("[check] metrics table (logical px at scale=1, device px on HiDPI):\n");
+  std::printf("  %-14s %6s %7s %11s %11s %7s %8s %9s %10s\n", "mode", "u_log", "cookie",
+              "dig_horiz", "dig_stack", "date", "toolbar", "pw_box", "notif_wxh");
   for (const auto &md : modes) {
     LockMetrics lm;
     lm.W = md.w * md.s;
@@ -1403,9 +1416,96 @@ int App::runSelfCheck() {
         std::printf("[check] layout FAIL: %s\n", md.label);
         ok = false;
       }
+      float uLog = responsiveUnit(md.w, md.h);
+      float uDev = uLog * md.s;
+      float cookiePx = 230.f * uDev;
+      float horizPx = digitalClockPresetById("clean_horizontal").basePx * uDev;
+      float stackPx = digitalClockPresetById("stacked_bold").basePx * uDev;
+      float datePx = digitalClockPresetById("stacked_bold").datePx * uDev;
+      float notifW = std::clamp(0.22f * lm.W, 240.f * uDev, 340.f * uDev);
+      float notifH = 60.f * uDev;
+      std::printf("  %-14s %6.3f %7.1f %11.1f %11.1f %7.1f %8.1f %9.1f %5.0fx%-4.0f\n",
+                  md.label, uLog, cookiePx, horizPx, stackPx, datePx, L.mainIsland.h,
+                  L.passwordBox.w, notifW, notifH);
     }
   }
   std::printf("[check] layouts: %s\n", ok ? "ok" : "FAIL");
+
+  // Verify all 7 digital presets × 3 sizes rasterize cleanly with zero clipping.
+  size_t presetCount = 0;
+  const ClockPresetSpec *presets = digitalClockPresets(presetCount);
+  const char *sizes[] = {"small", "medium", "large"};
+  const struct {
+    float w, h;
+    const char *label;
+  } viewports[] = {
+      {1920.f, 1080.f, "16:9"},
+      {3440.f, 1440.f, "21:9"},
+      {1080.f, 1920.f, "9:16"},
+      {640.f, 480.f, "640x480"},
+  };
+  bool presetsOk = true;
+  for (size_t i = 0; i < presetCount; ++i) {
+    const ClockPresetSpec &pr = presets[i];
+    std::string fam = resolveFontFamily(pr.preferredFont, pr.fallbackFont);
+    for (const char *sz : sizes) {
+      float mul = digitalSizeMultiplier(sz);
+      for (const auto &vp : viewports) {
+        float uVp = responsiveUnit(vp.w, vp.h);
+        FontSpec df;
+        df.family = fam;
+        df.px = std::max(16.f, pr.basePx * mul * uVp);
+        df.weight = pr.weight;
+        df.width = pr.width;
+        df.round = pr.roundness;
+        df.letterSpacingEm = pr.letterSpacingEm;
+        df.variable = true;
+        df.tabularDigits = true;
+        df.padding = 4;
+
+        float measuredW = 0.f;
+        bool nonEmpty = false;
+        if (pr.layout == ClockPresetLayout::Stacked) {
+          TextBitmap bh = rasterizeText("09", df);
+          TextBitmap bm = rasterizeText("30", df);
+          nonEmpty = !bh.empty() && !bm.empty();
+          measuredW = float(std::max(bh.inkW, bm.inkW));
+        } else {
+          TextBitmap bt = rasterizeText("09:30", df);
+          nonEmpty = !bt.empty();
+          measuredW = float(bt.inkW);
+          if (pr.layout == ClockPresetLayout::EditorialSide) {
+            FontSpec wf;
+            wf.family = cfg_.fontExpressive;
+            wf.px = std::max(10.f, pr.datePx * uVp);
+            wf.weight = 600;
+            wf.variable = false;
+            wf.padding = 3;
+            TextBitmap bw = rasterizeText("Monday", wf);
+            nonEmpty = nonEmpty && !bw.empty();
+            measuredW += pr.dateGapPx * uVp * 2.f + 1.5f * uVp + float(bw.inkW);
+          }
+        }
+        // Renderer applies the same 0.86*W anti-clipping clamp.
+        float maxW = vp.w * 0.86f;
+        if (measuredW > maxW && measuredW > 1.f) {
+          df.px = std::max(16.0, df.px * double(maxW / measuredW));
+          TextBitmap re = rasterizeText(pr.layout == ClockPresetLayout::Stacked ? "09" : "09:30", df);
+          nonEmpty = nonEmpty && !re.empty();
+          measuredW = std::min(measuredW, float(re.inkW));
+        }
+        if (!nonEmpty || measuredW > vp.w) {
+          std::printf("[check] preset FAIL: %s (%s @ %s, w=%.1f, empty=%d)\n", pr.id, sz, vp.label,
+                      measuredW, nonEmpty ? 0 : 1);
+          presetsOk = false;
+        }
+      }
+    }
+  }
+  std::printf("[check] presets (%zu x 3 sizes x 4 viewports): %s\n", presetCount,
+              presetsOk ? "ok" : "FAIL");
+  if (!presetsOk)
+    ok = false;
 
   bool symFont = hasFontFamily("Material Symbols Rounded");
   std::printf("[check] symbols: %s\n",

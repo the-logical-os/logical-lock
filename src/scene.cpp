@@ -82,6 +82,9 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
   }
   buttons_[int(DockButton::Confirm)].toggled.snap(1.f);
   layoutAnim_.init("");
+  clockTimeAnim_.init("");
+  clockHourAnim_.init("");
+  clockMinAnim_.init("");
 }
 
 void Scene::applyConfig(const LockConfig &cfg) {
@@ -145,6 +148,14 @@ void Scene::setClockTime(int hour, int minute) {
     minuteAngleDeg_.animateTo(minuteAngleDeg_.val + dm, 0.300f, CurveId::Emphasized);
   if (dh > 0.05f)
     hourAngleDeg_.animateTo(hourAngleDeg_.val + dh, 0.300f, CurveId::Emphasized);
+}
+
+void Scene::setDigitalClockText(const std::string &timeText, const std::string &hourText,
+                                const std::string &minText) {
+  const bool animate = cfg_.digital.animateChange && started_ && !unlocking_;
+  clockTimeAnim_.set(timeText, animate);
+  clockHourAnim_.set(hourText, animate);
+  clockMinAnim_.set(minText, animate);
 }
 
 void Scene::setLayoutCode(const std::string &code) {
@@ -357,6 +368,9 @@ void Scene::stepAll(float dt) {
   minuteAngleDeg_.advance(dt);
   shake_.advance(dt);
   layoutAnim_.advance(dt);
+  clockTimeAnim_.advance(dt);
+  clockHourAnim_.advance(dt);
+  clockMinAnim_.advance(dt);
 
   for (auto &b : buttons_) {
     b.hover.advance(dt);
@@ -415,7 +429,8 @@ void Scene::advance(double now) {
 bool Scene::active() const {
   if (!started_)
     return false;
-  if (verifying_ || shake_.active() || layoutAnim_.active())
+  if (verifying_ || shake_.active() || layoutAnim_.active() || clockTimeAnim_.active() ||
+      clockHourAnim_.active() || clockMinAnim_.active())
     return true;
   if (cfg_.cookie.constantlyRotate && !unlocking_)
     return true;

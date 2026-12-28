@@ -26,8 +26,10 @@ float safePos(float v) { return (std::isfinite(v) && v > 0.f) ? v : 0.f; }
 
 float responsiveUnit(float logicalW, float logicalH) {
   if (!std::isfinite(logicalW) || !std::isfinite(logicalH) || logicalW <= 0.f || logicalH <= 0.f)
-    return 1.f;
-  return std::clamp(std::min(logicalH / 1080.f, logicalW / 960.f), 0.55f, 1.35f);
+    return 0.88f;
+  const float ref = std::min(logicalH / 1080.f, logicalW / 1080.f);
+  const float scaled = (ref > 1.f) ? (0.88f * std::pow(ref, 0.45f)) : (0.88f * ref);
+  return std::clamp(scaled, 0.50f, 1.12f);
 }
 
 float responsiveUnit(float logicalHeight) {

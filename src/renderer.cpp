@@ -570,6 +570,9 @@ void deleteIcon(IconTex &t) {
 void uploadA8(TextTex &t, const TextBitmap &bm) {
   t.w = bm.w;
   t.h = bm.h;
+  t.inkW = bm.inkW > 0 ? bm.inkW : bm.w;
+  t.inkH = bm.inkH > 0 ? bm.inkH : bm.h;
+  t.pad = bm.pad;
   if (bm.empty()) {
     if (t.tex) {
       glDeleteTextures(1, &t.tex);
@@ -587,6 +590,10 @@ void uploadA8(TextTex &t, const TextBitmap &bm) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
+
+float inkW(const TextTex &t) { return t.inkW > 0 ? float(t.inkW) : float(t.w); }
+float inkH(const TextTex &t) { return t.inkH > 0 ? float(t.inkH) : float(t.h); }
+float texPad(const TextTex &t) { return float(t.pad); }
 
 struct Xform {
   float cx = 0, cy = 0, s = 1, ty = 0;
@@ -696,10 +703,11 @@ void OutputGL::destroy() {
   blurGeneration = 0;
 
   for (TextTex *t :
-       {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dayBubble, &monthBubble,
-        &rectDate, &quoteIcon, &quoteText, &lockIcon, &lockText, &userIcon, &userText, &kbIcon,
-        &kbText, &capsBadge, &fpIcon, &placeholderText, &confirmIcon, &batIcon, &batText,
-        &sleepIcon, &powerIcon, &rebootIcon, &notifFallback, &notifMore}) {
+       {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dateWeekday, &dateShort,
+        &dayBubble, &monthBubble, &rectDate, &quoteIcon, &quoteText, &lockIcon, &lockText,
+        &userIcon, &userText, &kbIcon, &kbText, &capsBadge, &fpIcon, &placeholderText,
+        &confirmIcon, &batIcon, &batText, &sleepIcon, &powerIcon, &rebootIcon, &notifFallback,
+        &notifMore}) {
     deleteTex(*t);
   }
   for (auto &t : bigNum)
@@ -1131,7 +1139,7 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   const float u = responsiveUnit(float(W) / scale, float(H) / scale) * scale;
 
   // Measure toolbar text textures first so layout is exact.
-  const float barTextPx = std::max(10.f, 15.f * u);
+  const float barTextPx = std::max(10.f * scale, 15.f * u);
   FontSpec labelF;
   labelF.family = cfg.fontMain;
   labelF.px = barTextPx;
@@ -1150,7 +1158,7 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   updateText(out.kbText, dispLayout.empty() ? "en" : dispLayout, labelF);
   if (fi.capsLock) {
     FontSpec cf = labelF;
-    cf.px = std::max(9.f, 11.f * u);
+    cf.px = std::max(9.f * scale, 11.f * u);
     cf.weight = 650;
     updateText(out.capsBadge, "CAPS", cf);
   }
@@ -1161,36 +1169,105 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   float clockW = 230.f * u, clockH = 230.f * u;
   if (cfg.clockStyle == ClockStyle::Digital) {
     const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
-    const bool isStacked = (preset.layout == ClockPresetLayout::Stacked);
+    const float sizeMul = digitalSizeMultiplier(cfg.digital.size);
+    const std::string dispTime =
+        S.clockTimeAnim().currentText.empty() ? fi.clockTimeText : S.clockTimeAnim().currentText;
+    const std::string dispHour =
+        S.clockHourAnim().currentText.empty() ? fi.clockHourText : S.clockHourAnim().currentText;
+    const std::string dispMin =
+        S.clockMinAnim().currentText.empty() ? fi.clockMinText : S.clockMinAnim().currentText;
+
     FontSpec df;
-    df.family = preset.preferredFont;
-    df.px = std::max(16.f, preset.basePx * digitalSizeMultiplier(cfg.digital.size) * u);
+    df.family = resolveFontFamily(preset.preferredFont, preset.fallbackFont);
+    df.px = std::max(16.f * scale, preset.basePx * sizeMul * u);
     df.weight = preset.weight;
     df.width = preset.width;
     df.round = preset.roundness;
+    df.letterSpacingEm = preset.letterSpacingEm;
     df.variable = true;
     df.tabularDigits = true;
     df.padding = 4;
-    if (isStacked) {
-      updateText(out.clockHour, fi.clockHourText, df);
-      updateText(out.clockMin, fi.clockMinText, df);
-      clockW = float(std::max(out.clockHour.w, out.clockMin.w));
-      clockH = float(out.clockHour.h + out.clockMin.h) + df.px * preset.lineGapRatio;
-    } else {
-      updateText(out.clockTime, fi.clockTimeText, df);
-      clockW = float(out.clockTime.w);
-      clockH = float(out.clockTime.h);
+
+    const bool hasSideDate =
+        (preset.layout == ClockPresetLayout::EditorialSide) && cfg.digital.showDate &&
+        (!fi.dateWeekdayText.empty() || !fi.dateShortText.empty());
+    float sideDateColW = 0.f;
+    float sideDateColH = 0.f;
+    float sideGap = preset.dateGapPx * u;
+    float dividerW = std::max(1.f, 1.5f * u);
+    float sideLineGap = 5.f * u;
+
+    if (hasSideDate) {
+      FontSpec wf;
+      wf.family = cfg.fontExpressive;
+      wf.px = std::max(10.f * scale, preset.datePx * u);
+      wf.weight = 600;
+      wf.variable = false;
+      wf.padding = 3;
+      updateText(out.dateWeekday, fi.dateWeekdayText, wf);
+
+      FontSpec sf = wf;
+      sf.weight = 400;
+      sf.px = std::max(10.f * scale, (preset.datePx - 1.f) * u);
+      updateText(out.dateShort, fi.dateShortText, sf);
+
+      sideDateColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
+      sideDateColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
     }
-    if (cfg.digital.showDate && !fi.dateLongText.empty()) {
+
+    auto measureDigital = [&]() {
+      if (preset.layout == ClockPresetLayout::Stacked) {
+        updateText(out.clockHour, dispHour, df);
+        updateText(out.clockMin, dispMin, df);
+        float lineGap = std::max(2.f * u, float(df.px) * preset.lineGapRatio);
+        clockW = std::max(inkW(out.clockHour), inkW(out.clockMin));
+        clockH = inkH(out.clockHour) + lineGap + inkH(out.clockMin);
+      } else {
+        updateText(out.clockTime, dispTime, df);
+        clockW = inkW(out.clockTime);
+        clockH = inkH(out.clockTime);
+        if (hasSideDate) {
+          clockW += sideGap + dividerW + sideGap + sideDateColW;
+          clockH = std::max(clockH, sideDateColH);
+        }
+      }
+    };
+
+    measureDigital();
+    const float maxAllowedW = float(W) * 0.86f;
+    if (clockW > maxAllowedW && clockW > 1.f) {
+      float shrink = maxAllowedW / clockW;
+      df.px = std::max(double(16.f * scale), df.px * double(shrink));
+      if (hasSideDate && shrink < 0.9f) {
+        FontSpec wf;
+        wf.family = cfg.fontExpressive;
+        wf.px = std::max(9.f * scale, preset.datePx * u * shrink);
+        wf.weight = 600;
+        wf.variable = false;
+        wf.padding = 3;
+        updateText(out.dateWeekday, fi.dateWeekdayText, wf);
+        FontSpec sf = wf;
+        sf.weight = 400;
+        sf.px = std::max(9.f * scale, (preset.datePx - 1.f) * u * shrink);
+        updateText(out.dateShort, fi.dateShortText, sf);
+        sideDateColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
+        sideDateColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
+        sideGap *= shrink;
+      }
+      measureDigital();
+    }
+
+    if (cfg.digital.showDate && preset.layout != ClockPresetLayout::EditorialSide &&
+        !fi.dateLongText.empty()) {
       FontSpec ddf;
       ddf.family = cfg.fontExpressive;
-      ddf.px = std::max(11.f, preset.datePx * u);
-      ddf.weight = 350;
+      ddf.px = std::max(10.f * scale, preset.datePx * u);
+      ddf.weight = 400;
       ddf.variable = false;
       ddf.padding = 3;
       updateText(out.dateLong, fi.dateLongText, ddf);
-      clockW = std::max(clockW, float(out.dateLong.w));
-      clockH += float(out.dateLong.h) + preset.dateGapPx * u;
+      clockW = std::max(clockW, inkW(out.dateLong));
+      clockH += preset.dateGapPx * u + inkH(out.dateLong);
     }
   }
 
@@ -1199,18 +1276,18 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
     updateSymbol(out.quoteIcon, "format_quote", 22.f * u, false);
     FontSpec qf;
     qf.family = cfg.clockStyle == ClockStyle::Cookie ? cfg.fontReading : cfg.fontExpressive;
-    qf.px = std::max(11.f, (cfg.clockStyle == ClockStyle::Cookie ? 17.f : 16.f) * u);
+    qf.px = std::max(10.f * scale, (cfg.clockStyle == ClockStyle::Cookie ? 17.f : 16.f) * u);
     qf.weight = 400;
     qf.variable = false;
     qf.padding = 2;
-    qf.maxWidth = int(std::max(120.f, float(W) * 0.7f));
+    qf.maxWidth = int(std::max(120.f * scale, float(W) * 0.7f));
     updateText(out.quoteText, cfg.quoteText, qf);
     if (cfg.clockStyle == ClockStyle::Cookie) {
-      quoteW = float(out.quoteIcon.w + out.quoteText.w) + 4.f * u + 16.f * u;
-      quoteH = float(std::max(out.quoteIcon.h, out.quoteText.h)) + 8.f * u;
+      quoteW = inkW(out.quoteIcon) + inkW(out.quoteText) + 4.f * u + 16.f * u;
+      quoteH = std::max(inkH(out.quoteIcon), inkH(out.quoteText)) + 8.f * u;
     } else {
-      quoteW = float(out.quoteText.w);
-      quoteH = float(out.quoteText.h);
+      quoteW = inkW(out.quoteText);
+      quoteH = inkH(out.quoteText);
     }
     if (cfg.clockStyle == ClockStyle::Digital)
       clockW = std::max(clockW, quoteW);
@@ -1218,26 +1295,26 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
 
   float statusW = 0.f, statusH = 0.f;
   if (cfg.showLockedText) {
-    updateSymbol(out.lockIcon, "lock", 22.f * u, false);
+    updateSymbol(out.lockIcon, "lock", 20.f * u, false);
     FontSpec sf;
     sf.family = cfg.fontExpressive;
-    sf.px = std::max(11.f, 17.f * u);
+    sf.px = std::max(10.f * scale, 16.f * u);
     sf.weight = 400;
     sf.variable = false;
     sf.padding = 2;
     updateText(out.lockText, "Locked", sf);
-    statusW = float(out.lockIcon.w + out.lockText.w) + 4.f * u + 10.f * u;
-    statusH = float(std::max(out.lockIcon.h, out.lockText.h)) + 10.f * u;
+    statusW = inkW(out.lockIcon) + inkW(out.lockText) + 4.f * u + 12.f * u;
+    statusH = std::max(inkH(out.lockIcon), inkH(out.lockText)) + 10.f * u;
   }
 
   LockMetrics lm;
   lm.W = float(W);
   lm.H = float(H);
   lm.scale = scale;
-  lm.userTextW = float(out.userText.w);
-  lm.langTextW = float(out.kbText.w);
-  lm.capsTextW = fi.capsLock ? (float(out.capsBadge.w) + 10.f * u) : 0.f;
-  lm.batteryTextW = fi.batteryAvailable ? float(out.batText.w) : 0.f;
+  lm.userTextW = inkW(out.userText);
+  lm.langTextW = inkW(out.kbText);
+  lm.capsTextW = fi.capsLock ? (inkW(out.capsBadge) + 10.f * u) : 0.f;
+  lm.batteryTextW = fi.batteryAvailable ? inkW(out.batText) : 0.f;
   lm.batteryAvailable = fi.batteryAvailable;
   lm.fingerprintsConfigured = fi.fingerprintsConfigured;
   lm.clockW = std::max(1.f, clockW);
@@ -1247,29 +1324,29 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   lm.statusRowW = statusW;
   lm.statusRowH = statusH;
 
-  LockLayout L = makeLockLayout(lm, cfg, S.shakeX() * scale);
+  LockLayout L = makeLockLayout(lm, cfg, S.shakeX() * u);
   // If narrow screen shrank uBar, rescale toolbar text proportionally so proportions stay exact.
   if (L.uBar < u * 0.96f) {
-    labelF.px = std::max(8.f, 15.f * L.uBar);
+    labelF.px = std::max(8.f * scale, 15.f * L.uBar);
     numF.px = labelF.px;
     updateText(out.userText, fi.userText.empty() ? "user" : fi.userText, labelF);
     updateText(out.kbText, dispLayout.empty() ? "en" : dispLayout, labelF);
     if (fi.capsLock) {
       FontSpec cf = labelF;
-      cf.px = std::max(7.f, 11.f * L.uBar);
+      cf.px = std::max(7.f * scale, 11.f * L.uBar);
       cf.weight = 650;
       updateText(out.capsBadge, "CAPS", cf);
     }
     if (fi.batteryAvailable)
       updateText(out.batText, std::to_string(std::clamp(fi.batteryPercent, 0, 100)), numF);
-    lm.userTextW = float(out.userText.w);
-    lm.langTextW = float(out.kbText.w);
-    lm.capsTextW = fi.capsLock ? (float(out.capsBadge.w) + 10.f * L.uBar) : 0.f;
-    lm.batteryTextW = fi.batteryAvailable ? float(out.batText.w) : 0.f;
-    L = makeLockLayout(lm, cfg, S.shakeX() * scale);
+    lm.userTextW = inkW(out.userText);
+    lm.langTextW = inkW(out.kbText);
+    lm.capsTextW = fi.capsLock ? (inkW(out.capsBadge) + 10.f * L.uBar) : 0.f;
+    lm.batteryTextW = fi.batteryAvailable ? inkW(out.batText) : 0.f;
+    L = makeLockLayout(lm, cfg, S.shakeX() * L.uBar);
   }
   // Ellipsize username cleanly if it hit the responsive anti-clipping cap.
-  if (float(out.userText.w) > L.maxUserTextW + 1.f) {
+  if (inkW(out.userText) > L.maxUserTextW + 1.f) {
     FontSpec uf = labelF;
     uf.maxWidth = std::max(16, int(L.maxUserTextW));
     updateText(out.userText, fi.userText.empty() ? "user" : fi.userText, uf);
@@ -1303,14 +1380,14 @@ void Renderer::drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceCol
       drawRRect(W, H, qb.cx(), qb.cy(), qb.w * 0.5f, qb.h * 0.5f, 12.f * u,
                 ac.colSecondaryContainer, ac.colShadow, 2.f * u, 12.f * u, 0.f, {0, 0, 0, 0}, 0.f,
                 alpha);
-      float contentW = float(out.quoteIcon.w + out.quoteText.w) + 4.f * u;
+      float contentW = inkW(out.quoteIcon) + inkW(out.quoteText) + 4.f * u;
       float startX = qb.cx() - contentW * 0.5f;
       Xform xf{qb.cx(), qb.cy(), 1.f, 0.f};
-      blitText(pText_, out.quoteIcon, startX, qb.y + 4.f * u, xf, ac.colOnSecondaryContainer, alpha,
-               W, H);
-      blitText(pText_, out.quoteText, startX + float(out.quoteIcon.w) + 4.f * u,
-               qb.cy() - float(out.quoteText.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W,
-               H);
+      blitText(pText_, out.quoteIcon, startX - texPad(out.quoteIcon),
+               qb.cy() - float(out.quoteIcon.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
+      blitText(pText_, out.quoteText,
+               startX + inkW(out.quoteIcon) + 4.f * u - texPad(out.quoteText),
+               qb.cy() - float(out.quoteText.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
     } else {
       Xform xf{qb.cx(), qb.cy(), 1.f, 0.f};
       blitTextRaised(pText_, out.quoteText, qb.cx() - float(out.quoteText.w) * 0.5f,
@@ -1329,12 +1406,13 @@ void Renderer::drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceCol
                 0.f, alpha);
     }
     Rgba fg = isCookie ? ac.colOnSecondaryContainer : ac.colOnLayer0;
-    float contentW = float(out.lockIcon.w + out.lockText.w) + 4.f * u;
+    float contentW = inkW(out.lockIcon) + inkW(out.lockText) + 4.f * u;
     float startX = sb.cx() - contentW * 0.5f;
     Xform xf{sb.cx(), sb.cy(), 1.f, 0.f};
-    blitTextRaised(pText_, out.lockIcon, startX, sb.cy() - float(out.lockIcon.h) * 0.5f, xf, fg,
-                   ac.colShadow, alpha, u, W, H);
-    blitTextRaised(pText_, out.lockText, startX + float(out.lockIcon.w) + 4.f * u,
+    blitTextRaised(pText_, out.lockIcon, startX - texPad(out.lockIcon),
+                   sb.cy() - float(out.lockIcon.h) * 0.5f, xf, fg, ac.colShadow, alpha, u, W, H);
+    blitTextRaised(pText_, out.lockText,
+                   startX + inkW(out.lockIcon) + 4.f * u - texPad(out.lockText),
                    sb.cy() - float(out.lockText.h) * 0.5f, xf, fg, ac.colShadow, alpha, u, W, H);
   }
 }
@@ -1417,37 +1495,38 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
     }
   }
 
-  // TimeColumn digits in the middle (stacked HH / MM / optional AM|PM)
+    // TimeColumn digits in the middle (stacked HH / MM / optional AM|PM)
   if (ck.timeIndicators) {
     FontSpec tf;
     tf.family = cfg.fontExpressive;
-    tf.px = std::max(12.f, (ck.hourMarks ? 40.f : 68.f) * uClk);
+    tf.px = std::max(12.f * scale, (ck.hourMarks ? 40.f : 68.f) * uClk);
     tf.weight = 700;
     tf.variable = false;
     tf.tabularDigits = true;
     tf.padding = 2;
     updateText(out.clockHour, fi.clockHourText, tf);
     updateText(out.clockMin, fi.clockMinText, tf);
-    float spacing = -16.f * uClk;
-    float totalH = float(out.clockHour.h + out.clockMin.h) + spacing;
+    // Positive ink-to-ink spacing (bitmaps are already tightly cropped to ink bounds).
+    float spacing = 4.f * uClk;
+    float totalH = inkH(out.clockHour) + spacing + inkH(out.clockMin);
     bool hasAmPm = !fi.clockAmPmText.empty();
     if (hasAmPm) {
       FontSpec af = tf;
-      af.px = std::max(10.f, (ck.hourMarks ? 20.f : 26.f) * uClk);
+      af.px = std::max(10.f * scale, (ck.hourMarks ? 20.f : 26.f) * uClk);
       updateText(out.clockAmPm, fi.clockAmPmText, af);
-      totalH += float(out.clockAmPm.h) + spacing * 0.5f;
+      totalH += spacing * 0.75f + inkH(out.clockAmPm);
     }
     float y = cy - totalH * 0.5f;
     Xform xf{cx, cy, 1.f, 0.f};
-    blitText(pText_, out.clockHour, cx - float(out.clockHour.w) * 0.5f, y, xf, ac.cookieInfo,
-             alpha, W, H);
-    y += float(out.clockHour.h) + spacing;
-    blitText(pText_, out.clockMin, cx - float(out.clockMin.w) * 0.5f, y, xf, ac.cookieInfo,
-             alpha, W, H);
+    blitText(pText_, out.clockHour, cx - float(out.clockHour.w) * 0.5f,
+             y - texPad(out.clockHour), xf, ac.cookieInfo, alpha, W, H);
+    y += inkH(out.clockHour) + spacing;
+    blitText(pText_, out.clockMin, cx - float(out.clockMin.w) * 0.5f,
+             y - texPad(out.clockMin), xf, ac.cookieInfo, alpha, W, H);
     if (hasAmPm) {
-      y += float(out.clockMin.h) + spacing * 0.5f;
-      blitText(pText_, out.clockAmPm, cx - float(out.clockAmPm.w) * 0.5f, y, xf, ac.cookieInfo,
-               alpha, W, H);
+      y += inkH(out.clockMin) + spacing * 0.75f;
+      blitText(pText_, out.clockAmPm, cx - float(out.clockAmPm.w) * 0.5f,
+               y - texPad(out.clockAmPm), xf, ac.cookieInfo, alpha, W, H);
     }
   }
 
@@ -1541,29 +1620,86 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
 void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
                                 int W, int H, float scale, float u, const Box &box, float alpha) {
   (void)scale;
+  const Scene &S = *fi.scene;
   const LockConfig &cfg = *fi.cfg;
   const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
   Rgba fg = clockColor(*fi.pal, cfg.digital.colorRole);
+  Rgba dateFg = withAlpha(fg, 0.86f);
   Xform xf{box.cx(), box.cy(), 1.f, 0.f};
+
   float y = box.y;
   if (preset.layout == ClockPresetLayout::Stacked) {
-    float lineGap = std::max(2.f * u, preset.basePx * digitalSizeMultiplier(cfg.digital.size) * u *
-                                          preset.lineGapRatio);
-    blitTextRaised(pText_, out.clockHour, box.cx() - float(out.clockHour.w) * 0.5f, y, xf, fg,
-                   ac.colShadow, alpha, u, W, H);
-    y += float(out.clockHour.h) + lineGap;
-    blitTextRaised(pText_, out.clockMin, box.cx() - float(out.clockMin.w) * 0.5f, y, xf, fg,
-                   ac.colShadow, alpha, u, W, H);
-    y += float(out.clockMin.h);
+    float effDateH =
+        (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex)
+            ? (preset.dateGapPx * u + inkH(out.dateLong))
+            : 0.f;
+    float timeStackH = std::max(0.f, box.h - effDateH);
+    float lineGap = std::max(2.f * u, timeStackH - inkH(out.clockHour) - inkH(out.clockMin));
+
+    Xform hxf = xf;
+    hxf.ty += S.clockHourAnim().offsetY * u;
+    float hAlpha = alpha * std::clamp(S.clockHourAnim().opacity, 0.f, 1.f);
+    blitTextRaised(pText_, out.clockHour, box.cx() - float(out.clockHour.w) * 0.5f,
+                   y - texPad(out.clockHour), hxf, fg, ac.colShadow, hAlpha, u, W, H);
+    y += inkH(out.clockHour) + lineGap;
+
+    Xform mxf = xf;
+    mxf.ty += S.clockMinAnim().offsetY * u;
+    float mAlpha = alpha * std::clamp(S.clockMinAnim().opacity, 0.f, 1.f);
+    blitTextRaised(pText_, out.clockMin, box.cx() - float(out.clockMin.w) * 0.5f,
+                   y - texPad(out.clockMin), mxf, fg, ac.colShadow, mAlpha, u, W, H);
+    y += inkH(out.clockMin);
+
+    if (effDateH > 0.f) {
+      y += preset.dateGapPx * u;
+      blitTextRaised(pText_, out.dateLong, box.cx() - float(out.dateLong.w) * 0.5f,
+                     y - texPad(out.dateLong), xf, dateFg, ac.colShadow, alpha, u, W, H);
+    }
+  } else if (preset.layout == ClockPresetLayout::EditorialSide && cfg.digital.showDate &&
+             (out.dateWeekday.tex || out.dateShort.tex)) {
+    float sideGap = preset.dateGapPx * u;
+    float dividerW = std::max(1.f, 1.5f * u);
+    float sideLineGap = 5.f * u;
+    float sideColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
+    float sideColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
+    float totalW = inkW(out.clockTime) + sideGap + dividerW + sideGap + sideColW;
+    float startX = box.cx() - totalW * 0.5f;
+
+    Xform txf = xf;
+    txf.ty += S.clockTimeAnim().offsetY * u;
+    float tAlpha = alpha * std::clamp(S.clockTimeAnim().opacity, 0.f, 1.f);
+    blitTextRaised(pText_, out.clockTime, startX - texPad(out.clockTime),
+                   box.cy() - float(out.clockTime.h) * 0.5f, txf, fg, ac.colShadow, tAlpha, u, W, H);
+
+    float divX = startX + inkW(out.clockTime) + sideGap + dividerW * 0.5f;
+    float divH = std::max(sideColH + 8.f * u, inkH(out.clockTime) * 0.68f);
+    drawRRect(W, H, divX, box.cy(), dividerW * 0.5f, divH * 0.5f, dividerW * 0.5f,
+              withAlpha(fg, 0.42f), {0, 0, 0, 0}, 0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
+
+    float sideX = divX + dividerW * 0.5f + sideGap;
+    float sideY = box.cy() - sideColH * 0.5f;
+    if (out.dateWeekday.tex) {
+      blitTextRaised(pText_, out.dateWeekday, sideX - texPad(out.dateWeekday),
+                     sideY - texPad(out.dateWeekday), xf, fg, ac.colShadow, alpha, u, W, H);
+      sideY += inkH(out.dateWeekday) + sideLineGap;
+    }
+    if (out.dateShort.tex) {
+      blitTextRaised(pText_, out.dateShort, sideX - texPad(out.dateShort),
+                     sideY - texPad(out.dateShort), xf, withAlpha(fg, 0.78f), ac.colShadow, alpha,
+                     u, W, H);
+    }
   } else {
-    blitTextRaised(pText_, out.clockTime, box.cx() - float(out.clockTime.w) * 0.5f, y, xf, fg,
-                   ac.colShadow, alpha, u, W, H);
-    y += float(out.clockTime.h);
-  }
-  if (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex) {
-    y += preset.dateGapPx * u;
-    blitTextRaised(pText_, out.dateLong, box.cx() - float(out.dateLong.w) * 0.5f, y, xf, fg,
-                   ac.colShadow, alpha, u, W, H);
+    Xform txf = xf;
+    txf.ty += S.clockTimeAnim().offsetY * u;
+    float tAlpha = alpha * std::clamp(S.clockTimeAnim().opacity, 0.f, 1.f);
+    blitTextRaised(pText_, out.clockTime, box.cx() - float(out.clockTime.w) * 0.5f,
+                   y - texPad(out.clockTime), txf, fg, ac.colShadow, tAlpha, u, W, H);
+    y += inkH(out.clockTime);
+    if (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex) {
+      y += preset.dateGapPx * u;
+      blitTextRaised(pText_, out.dateLong, box.cx() - float(out.dateLong.w) * 0.5f,
+                     y - texPad(out.dateLong), xf, dateFg, ac.colShadow, alpha, u, W, H);
+    }
   }
 }
 
@@ -1600,29 +1736,30 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
     float uStartX = L.userPair.x + 10.f * ub;
     blitText(pText_, out.userIcon, uStartX, L.userPair.cy() - float(out.userIcon.h) * 0.5f, xf,
              ac.colOnSurfaceVariant, tbAlpha, W, H);
-    blitText(pText_, out.userText, uStartX + float(out.userIcon.w) + 4.f * ub,
-             L.userPair.cy() - float(out.userText.h) * 0.5f, xf, ac.colOnSurfaceVariant, tbAlpha,
-             W, H);
+    blitText(pText_, out.userText, uStartX + inkW(out.userIcon) + 4.f * ub - texPad(out.userText),
+             L.userPair.cy() - float(out.userText.h) * 0.5f, xf, ac.colOnSurfaceVariant, tbAlpha, W,
+             H);
 
     updateSymbol(out.kbIcon, "keyboard_alt", 22.f * ub, true);
     float kStartX = L.layoutPair.x;
-    blitText(pText_, out.kbIcon, kStartX, L.layoutPair.cy() - float(out.kbIcon.h) * 0.5f, xf,
-             ac.colOnSurfaceVariant, tbAlpha, W, H);
+    blitText(pText_, out.kbIcon, kStartX - texPad(out.kbIcon),
+             L.layoutPair.cy() - float(out.kbIcon.h) * 0.5f, xf, ac.colOnSurfaceVariant, tbAlpha, W,
+             H);
     Xform kxf = xf;
     kxf.ty += S.layoutAnim().offsetY * ub;
     float kAlpha = tbAlpha * std::clamp(S.layoutAnim().opacity, 0.f, 1.f);
-    blitText(pText_, out.kbText, kStartX + float(out.kbIcon.w) + 8.f * ub,
-             L.layoutPair.cy() - float(out.kbText.h) * 0.5f, kxf, ac.colOnSurfaceVariant, kAlpha,
-             W, H);
+    blitText(pText_, out.kbText, kStartX + inkW(out.kbIcon) + 8.f * ub - texPad(out.kbText),
+             L.layoutPair.cy() - float(out.kbText.h) * 0.5f, kxf, ac.colOnSurfaceVariant, kAlpha, W,
+             H);
     if (fi.capsLock && out.capsBadge.tex) {
-      float cx = kStartX + float(out.kbIcon.w) + 8.f * ub + float(out.kbText.w) + 6.f * ub;
-      float cw = float(out.capsBadge.w) + 8.f * ub;
-      float ch = float(out.capsBadge.h) + 4.f * ub;
+      float cx = kStartX + inkW(out.kbIcon) + 8.f * ub + inkW(out.kbText) + 6.f * ub;
+      float cw = inkW(out.capsBadge) + 8.f * ub;
+      float ch = inkH(out.capsBadge) + 4.f * ub;
       float scx = L.leftIsland.cx() + (cx + cw * 0.5f - L.leftIsland.cx()) * tbScale;
       drawRRect(W, H, scx, L.layoutPair.cy(), cw * 0.5f * tbScale, ch * 0.5f * tbScale,
                 6.f * ub * tbScale, ac.colSecondaryContainer, noCol, 0.f, 0.f, 0.f, noCol, 0.f,
                 tbAlpha);
-      blitText(pText_, out.capsBadge, cx + 4.f * ub,
+      blitText(pText_, out.capsBadge, cx + 4.f * ub - texPad(out.capsBadge),
                L.layoutPair.cy() - float(out.capsBadge.h) * 0.5f, xf, ac.colOnSecondaryContainer,
                tbAlpha, W, H);
     }
@@ -1649,7 +1786,7 @@ void Renderer::drawToolbars(OutputGL &out, const FrameInfo &fi, const Appearance
     if (fi.passwordEmpty && S.slots().empty()) {
       FontSpec pf;
       pf.family = cfg.fontMain;
-      pf.px = std::max(10.f, 15.f * ub);
+      pf.px = std::max(10.f * scale, 15.f * ub);
       pf.weight = 450;
       pf.width = 100;
       pf.variable = true;
@@ -1784,7 +1921,6 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
 
 void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
                                  int W, int H, float scale, float u) {
-  (void)scale;
   const Scene &S = *fi.scene;
   const Palette &pal = *fi.pal;
   const LockConfig &cfg = *fi.cfg;
@@ -1796,49 +1932,49 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
   const size_t shown = std::min<size_t>(fi.notifications.size(),
                                         size_t(std::min(cfg.maxNotifications, OutputGL::kMaxNotifs)));
   const int extra = int(fi.notifications.size()) - int(shown);
-  const float cardW = std::clamp(0.28f * float(W), 260.f * u, 410.f * u);
-  const float cardHh = 34.f * u;
-  const float cardR = 20.f * u;
-  const float iconR = 19.f * u;
-  const float padX = 14.f * u;
-  const float gap = 9.f * u;
-  const float right = float(W) - std::min(48.f * u, 0.03f * float(W));
+  const float cardW = std::clamp(0.22f * float(W), 240.f * u, 340.f * u);
+  const float cardHh = 30.f * u;
+  const float cardR = 18.f * u;
+  const float iconR = 17.f * u;
+  const float padX = 12.f * u;
+  const float gap = 8.f * u;
+  const float right = float(W) - std::min(40.f * u, 0.025f * float(W));
   const float cx = right - cardW * 0.5f;
-  const float top = 0.06f * float(H);
+  const float top = 0.055f * float(H);
 
   FontSpec appF;
   appF.family = cfg.fontMain;
-  appF.px = std::clamp(15.f * u, 11.f, 20.f);
+  appF.px = std::clamp(14.f * u, 10.f * scale, 18.f * scale);
   appF.weight = 600;
   appF.variable = false;
   appF.padding = 2;
 
   FontSpec metaF = appF;
   metaF.weight = 400;
-  metaF.px = std::clamp(12.f * u, 10.f, 16.f);
+  metaF.px = std::clamp(11.5f * u, 9.f * scale, 14.f * scale);
 
   FontSpec monoF = appF;
-  monoF.px = std::clamp(16.f * u, 11.f, 22.f);
+  monoF.px = std::clamp(14.5f * u, 10.f * scale, 19.f * scale);
 
   FontSpec badgeF = metaF;
   badgeF.weight = 650;
-  badgeF.px = std::clamp(11.f * u, 9.f, 14.f);
+  badgeF.px = std::clamp(10.f * u, 8.f * scale, 12.f * scale);
 
-  updateSymbol(out.notifFallback, "notifications", 20.f * u, false);
+  updateSymbol(out.notifFallback, "notifications", 18.f * u, false);
 
   for (size_t i = 0; i < shown; ++i) {
     const NotifGroup &g = fi.notifications[i];
     const float cardCy = top + cardHh + float(i) * (cardHh * 2.f + gap);
     drawRRect(W, H, cx, cardCy, cardW * 0.5f, cardHh, cardR, ac.colSurfaceContainer, ac.colShadow,
-              1.f * u, 10.f * u, 0.f, {0, 0, 0, 0}, 0.f, alpha);
+              1.f * u, 9.f * u, 0.f, {0, 0, 0, 0}, 0.f, alpha);
 
     const float iconCx = cx - cardW * 0.5f + padX + iconR;
     drawRRect(W, H, iconCx, cardCy, iconR, iconR, iconR, ac.colSecondaryContainer, {0, 0, 0, 0},
               0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
 
-    updateIcon(out.notifIcon[i], g.icon, int(std::ceil(22.f * u)));
+    updateIcon(out.notifIcon[i], g.icon, int(std::ceil(20.f * u)));
     if (out.notifIcon[i].tex && out.notifIcon[i].w > 0) {
-      const float sz = 22.f * u;
+      const float sz = 20.f * u;
       glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, out.notifIcon[i].tex);
       glUseProgram(pIcon_);
@@ -1860,22 +1996,23 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
     }
 
     updateText(out.notifMeta[i], g.ageLabel, metaF);
-    const float textX = iconCx + iconR + 12.f * u;
+    const float textX = iconCx + iconR + 10.f * u;
     const float textRight = cx + cardW * 0.5f - padX;
     FontSpec nameF = appF;
     nameF.maxWidth = std::max(32, int(textRight - textX - 4.f * u));
     updateText(out.notifApp[i], g.app, nameF);
     Xform txf{cx, cardCy, 1.f, 0.f};
-    blitText(pText_, out.notifMeta[i], textRight - float(out.notifMeta[i].w),
-             cardCy - 12.f * u - float(out.notifMeta[i].h) * 0.5f, txf, ac.colOnSurfaceVariant,
+    blitText(pText_, out.notifMeta[i],
+             textRight - inkW(out.notifMeta[i]) - texPad(out.notifMeta[i]),
+             cardCy - 10.f * u - float(out.notifMeta[i].h) * 0.5f, txf, ac.colOnSurfaceVariant,
              alpha, W, H);
-    blitText(pText_, out.notifApp[i], textX,
-             cardCy + 8.f * u - float(out.notifApp[i].h) * 0.5f, txf, pal.onSurface, alpha, W, H);
+    blitText(pText_, out.notifApp[i], textX - texPad(out.notifApp[i]),
+             cardCy + 7.f * u - float(out.notifApp[i].h) * 0.5f, txf, pal.onSurface, alpha, W, H);
 
     if (g.count > 1) {
       std::string cnt = g.count > 9 ? "9+" : std::to_string(g.count);
       updateText(out.notifCount[i], cnt, badgeF);
-      float bCx = iconCx + iconR * 0.80f, bCy = cardCy - iconR * 0.80f, bR = 9.5f * u;
+      float bCx = iconCx + iconR * 0.80f, bCy = cardCy - iconR * 0.80f, bR = 8.5f * u;
       drawRRect(W, H, bCx, bCy, bR, bR, bR, ac.colPrimary, {0, 0, 0, 0}, 0.f, 0.f, 0.f,
                 {0, 0, 0, 0}, 0.f, alpha);
       Xform bxf{bCx, bCy, 1.f, 0.f};
@@ -1889,8 +2026,8 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
     moreF.weight = 500;
     updateText(out.notifMore, "+" + std::to_string(extra) + " more", moreF);
     const float moreCy = top + float(shown) * (cardHh * 2.f + gap) + 12.f * u;
-    const float moreHh = float(out.notifMore.h) * 0.5f + 6.f * u;
-    const float moreHw = float(out.notifMore.w) * 0.5f + 12.f * u;
+    const float moreHh = inkH(out.notifMore) * 0.5f + 5.f * u;
+    const float moreHw = inkW(out.notifMore) * 0.5f + 10.f * u;
     const float moreCx = right - moreHw;
     drawRRect(W, H, moreCx, moreCy, moreHw, moreHh, moreHh, pal.surfaceContainerHigh, ac.colShadow,
               1.f * u, 8.f * u, 0.f, {0, 0, 0, 0}, 0.f, alpha);

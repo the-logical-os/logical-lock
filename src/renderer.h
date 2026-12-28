@@ -28,6 +28,8 @@ struct FrameInfo {
   std::string clockTimeText;
   std::string clockAmPmText;
   std::string dateLongText;
+  std::string dateWeekdayText;
+  std::string dateShortText;
   std::string dayNumText;
   std::string monthNumText;
   std::string rectDayText;
@@ -53,6 +55,7 @@ struct TextTex {
   std::string key;
   GLuint tex = 0;
   int w = 0, h = 0;
+  int inkW = 0, inkH = 0, pad = 0;
 };
 
 struct IconTex {
@@ -73,7 +76,7 @@ struct OutputGL {
   uint64_t blurGeneration = 0;
 
   // Clock & status textures
-  TextTex clockTime, clockHour, clockMin, clockAmPm, dateLong;
+  TextTex clockTime, clockHour, clockMin, clockAmPm, dateLong, dateWeekday, dateShort;
   TextTex dayBubble, monthBubble, rectDate;
   TextTex bigNum[4];
   TextTex borderChar[kMaxBorderChars];

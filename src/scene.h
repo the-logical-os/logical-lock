@@ -76,6 +76,8 @@ public:
   void touch(double now);
 
   void setClockTime(int hour, int minute);
+  void setDigitalClockText(const std::string &timeText, const std::string &hourText,
+                           const std::string &minText);
   void setLayoutCode(const std::string &code);
   void setCtrlHeld(bool held);
   void setTargetAction(TargetAction action, double now);
@@ -126,6 +128,9 @@ public:
   bool ctrlHeld() const { return ctrlHeld_; }
   TargetAction targetAction() const { return targetAction_; }
   const TextChangeAnim &layoutAnim() const { return layoutAnim_; }
+  const TextChangeAnim &clockTimeAnim() const { return clockTimeAnim_; }
+  const TextChangeAnim &clockHourAnim() const { return clockHourAnim_; }
+  const TextChangeAnim &clockMinAnim() const { return clockMinAnim_; }
 
   float hover(DockButton b) const { return buttons_[int(b)].hover.val; }
   float pressed(DockButton b) const { return buttons_[int(b)].press.val; }
@@ -161,6 +166,9 @@ private:
   ErrorShake shake_;
   ButtonFeedback buttons_[int(DockButton::Count)];
   TextChangeAnim layoutAnim_;
+  TextChangeAnim clockTimeAnim_;
+  TextChangeAnim clockHourAnim_;
+  TextChangeAnim clockMinAnim_;
 
   float cookieRotationDeg_ = 0.f;
   bool clockInit_ = false;
