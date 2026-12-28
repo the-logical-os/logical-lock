@@ -59,13 +59,20 @@ double safePx(double px) {
   return std::clamp(px, 1.0, 1024.0);
 }
 
-void applyFontOptions(cairo_t *cr) {
+cairo_font_options_t *makeFontOptions() {
   cairo_font_options_t *fo = cairo_font_options_create();
   if (!fo)
-    return;
+    return nullptr;
   cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
   cairo_font_options_set_hint_metrics(fo, CAIRO_HINT_METRICS_OFF);
   cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_NONE);
+  return fo;
+}
+
+void applyFontOptions(cairo_t *cr) {
+  cairo_font_options_t *fo = makeFontOptions();
+  if (!fo)
+    return;
   cairo_set_font_options(cr, fo);
   cairo_font_options_destroy(fo);
 }
@@ -74,6 +81,15 @@ PangoLayout *makeLayout(cairo_t *cr, const std::string &text, const FontSpec &s)
   PangoLayout *layout = pango_cairo_create_layout(cr);
   if (!layout)
     return nullptr;
+  if (PangoContext *ctx = pango_layout_get_context(layout)) {
+    // Pin resolution to 96 DPI so host Xft/fontconfig DPI never causes 1.333x inflation.
+    pango_cairo_context_set_resolution(ctx, 96.0);
+    if (cairo_font_options_t *fo = makeFontOptions()) {
+      pango_cairo_context_set_font_options(ctx, fo);
+      cairo_font_options_destroy(fo);
+    }
+    pango_layout_context_changed(layout);
+  }
   std::string fam = s.family.empty() ? "Sans" : s.family;
   double px = safePx(s.px);
   int wt = std::clamp(s.weight, 1, 1000);
@@ -120,20 +136,31 @@ PangoLayout *makeLayout(cairo_t *cr, const std::string &text, const FontSpec &s)
     pango_layout_set_width(layout, std::min(s.maxWidth, 8192) * PANGO_SCALE);
     pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
   }
-  if (s.tabularDigits) {
+  const bool hasLetterSpacing =
+      std::isfinite(s.letterSpacingEm) && std::fabs(s.letterSpacingEm) > 1e-4;
+  if (s.tabularDigits || hasLetterSpacing) {
     PangoAttrList *alList = pango_attr_list_new();
-    size_t i = 0;
-    while (i < text.size()) {
-      if (text[i] >= '0' && text[i] <= '9') {
-        size_t start = i;
-        while (i < text.size() && text[i] >= '0' && text[i] <= '9')
+    if (hasLetterSpacing) {
+      int lsPango = int(std::round(s.letterSpacingEm * px * double(PANGO_SCALE)));
+      PangoAttribute *ls = pango_attr_letter_spacing_new(lsPango);
+      ls->start_index = 0;
+      ls->end_index = PANGO_ATTR_INDEX_TO_TEXT_END;
+      pango_attr_list_insert(alList, ls);
+    }
+    if (s.tabularDigits) {
+      size_t i = 0;
+      while (i < text.size()) {
+        if (text[i] >= '0' && text[i] <= '9') {
+          size_t start = i;
+          while (i < text.size() && text[i] >= '0' && text[i] <= '9')
+            ++i;
+          PangoAttribute *a = pango_attr_font_features_new("tnum");
+          a->start_index = static_cast<guint>(start);
+          a->end_index = static_cast<guint>(i);
+          pango_attr_list_insert(alList, a);
+        } else {
           ++i;
-        PangoAttribute *a = pango_attr_font_features_new("tnum");
-        a->start_index = static_cast<guint>(start);
-        a->end_index = static_cast<guint>(i);
-        pango_attr_list_insert(alList, a);
-      } else {
-        ++i;
+        }
       }
     }
     pango_layout_set_attributes(layout, alList);
@@ -151,16 +178,25 @@ bool hasFontFamily(const std::string &family) {
   return fams.find(toLowerAscii(family)) != fams.end();
 }
 
+std::string resolveFontFamily(const std::string &preferred, const std::string &fallback) {
+  if (!preferred.empty() && hasFontFamily(preferred))
+    return preferred;
+  if (!fallback.empty() && hasFontFamily(fallback))
+    return fallback;
+  return "Sans";
+}
+
 std::string fontKey(const std::string &text, const FontSpec &s) {
   double px = safePx(s.px);
   int alignCode = s.center ? 1 : int(s.align);
+  int lsKey = int(std::round(std::isfinite(s.letterSpacingEm) ? s.letterSpacingEm * 1000.0 : 0.0));
   return text + '|' + s.family + '|' + std::to_string(int(std::round(px * 10.0))) + '|' +
          std::to_string(s.weight) + '|' + std::to_string(s.width) + '|' +
          std::to_string(s.round) + '|' + (s.variable ? "v" : "s") + '|' +
          (s.isSymbol ? ("sym" + std::to_string(int(std::round(s.fill * 10.f)))) : "txt") + '|' +
          std::to_string(int(std::round(std::isfinite(s.lineSpacing) ? s.lineSpacing * 100.0 : 100.0))) +
-         '|' + std::to_string(s.maxWidth) + '|' + std::to_string(alignCode) + '|' +
-         std::to_string(s.padding) + (s.tabularDigits ? "t" : "p");
+         '|' + std::to_string(lsKey) + '|' + std::to_string(s.maxWidth) + '|' +
+         std::to_string(alignCode) + '|' + std::to_string(s.padding) + (s.tabularDigits ? "t" : "p");
 }
 
 TextBitmap rasterizeText(const std::string &utf8, const FontSpec &spec) {
@@ -187,17 +223,26 @@ TextBitmap rasterizeText(const std::string &utf8, const FontSpec &spec) {
   }
   applyFontOptions(pcr);
   PangoLayout *pl = makeLayout(pcr, text, spec);
-  PangoRectangle ink{};
+  PangoRectangle inkPango{};
   if (pl) {
-    pango_layout_get_pixel_extents(pl, &ink, nullptr);
+    pango_layout_get_extents(pl, &inkPango, nullptr);
     g_object_unref(pl);
   }
   cairo_destroy(pcr);
   cairo_surface_destroy(probe);
 
+  double ix0 = double(inkPango.x) / double(PANGO_SCALE);
+  double iy0 = double(inkPango.y) / double(PANGO_SCALE);
+  double ix1 = double(inkPango.x + inkPango.width) / double(PANGO_SCALE);
+  double iy1 = double(inkPango.y + inkPango.height) / double(PANGO_SCALE);
+  int x0 = int(std::floor(ix0));
+  int y0 = int(std::floor(iy0));
+  int inkW = std::max(1, int(std::ceil(ix1)) - x0);
+  int inkH = std::max(1, int(std::ceil(iy1)) - y0);
+
   const int pad = std::clamp(spec.padding, 0, 64);
-  int w = std::max(1, ink.width + pad * 2);
-  int h = std::max(1, ink.height + pad * 2);
+  int w = std::max(1, inkW + pad * 2);
+  int h = std::max(1, inkH + pad * 2);
   if (w > 4096 || h > 4096)
     return out;
 
@@ -218,7 +263,7 @@ TextBitmap rasterizeText(const std::string &utf8, const FontSpec &spec) {
   PangoLayout *layout = makeLayout(cr, text, spec);
   if (layout) {
     cairo_set_source_rgba(cr, 1, 1, 1, 1);
-    cairo_move_to(cr, double(pad - ink.x), double(pad - ink.y));
+    cairo_move_to(cr, double(pad - x0), double(pad - y0));
     pango_cairo_show_layout(cr, layout);
     g_object_unref(layout);
   }
@@ -229,6 +274,9 @@ TextBitmap rasterizeText(const std::string &utf8, const FontSpec &spec) {
   if (src && stride >= w) {
     out.w = w;
     out.h = h;
+    out.inkW = inkW;
+    out.inkH = inkH;
+    out.pad = pad;
     out.alpha.resize(size_t(w) * size_t(h));
     for (int y = 0; y < h; ++y)
       std::copy(src + size_t(y) * stride, src + size_t(y) * stride + w,
@@ -260,6 +308,9 @@ TextBitmap rasterizeSymbol(const std::string &ligature, double px, bool filled) 
   TextBitmap out;
   out.w = ib.w;
   out.h = ib.h;
+  out.inkW = ib.w;
+  out.inkH = ib.h;
+  out.pad = 0;
   out.alpha.resize(size_t(ib.w) * size_t(ib.h));
   for (size_t i = 0; i < out.alpha.size(); ++i)
     out.alpha[i] = ib.rgba[i * 4 + 3];
