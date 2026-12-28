@@ -32,13 +32,14 @@ float PasswordCharSlot::scale() const {
   float t = std::isfinite(age) ? std::max(0.f, age) : 0.f;
   float s = 1.0f;
   if (t < kSpawnPeakSec) {
-    s = 1.35f * easeOutCubic(t / kSpawnPeakSec);
-  } else if (t < kSpawnDipSec) {
-    float p = (t - kSpawnPeakSec) / (kSpawnDipSec - kSpawnPeakSec);
-    s = 1.35f + (1.15f - 1.35f) * smooth01(p);
+    s = kSpawnScale * easeOutCubic(t / kSpawnPeakSec);
+  } else if (t < kHoldSec) {
+    float p = (t - kSpawnPeakSec) / (kHoldSec - kSpawnPeakSec);
+    s = kSpawnScale + (kHoldScale - kSpawnScale) * smooth01(p);
   } else if (t < kMorphEndSec) {
-    float p = (t - kSpawnDipSec) / (kMorphEndSec - kSpawnDipSec);
-    s = 1.15f + (1.0f - 1.15f) * smooth01(p);
+    float p = (t - kHoldSec) / kMorphSec;
+    float m = clamp01(evalCurve(CurveId::ExpressiveEffects, p));
+    s = kHoldScale + (1.f - kHoldScale) * m;
   }
   float die = clamp01(death.val);
   return std::max(0.f, s * (1.f - die));

@@ -335,22 +335,33 @@ static void testMotionAndScene() {
   CHECK(std::fabs(scaledShake.offset() - (-Scene::kShakeDistance)) < 1.f);
   CHECK(Scene::kShakeDistance > ErrorShake::kDistance);
 
-  // Password dot keyframes: 0 -> 1.35 -> 1.15 -> settle 1.0, hold shape then morph to circle
+  // Password dots: expressive spawned shape (~14u) shrinks & morphs into an
+  // airy resting Android dot (~8u) with a 1.25x-diameter edge-to-edge gap.
   {
+    CHECK(Scene::kShapeSpawnSize >= 13.f && Scene::kShapeSpawnSize <= 15.f);
+    CHECK(Scene::kShapeRestSize >= 7.5f && Scene::kShapeRestSize <= 9.f);
+    CHECK(Scene::kShapeSpawnSize > Scene::kShapeRestSize * 1.5f);
+    const float gap = Scene::kCharSize - Scene::kShapeRestSize;
+    CHECK(gap >= Scene::kShapeRestSize * 1.1f && gap <= Scene::kShapeRestSize * 1.4f);
+    CHECK(PasswordCharSlot::kHoldSec >= 0.120f && PasswordCharSlot::kHoldSec <= 0.150f);
+    CHECK(PasswordCharSlot::kMorphSec >= 0.180f && PasswordCharSlot::kMorphSec <= 0.220f);
+
     PasswordCharSlot slot;
     slot.shape = PwClover4Leaf;
     slot.startRotationDeg = 18.f;
     slot.age = 0.f;
     CHECK(std::fabs(slot.scale()) < 0.01f);
     slot.age = PasswordCharSlot::kSpawnPeakSec;
-    CHECK(std::fabs(slot.scale() - 1.35f) < 0.02f);
-    slot.age = PasswordCharSlot::kSpawnDipSec;
-    CHECK(std::fabs(slot.scale() - 1.15f) < 0.02f);
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kSpawnScale) < 0.02f);
+    CHECK(std::fabs(PasswordCharSlot::kRestDiameter * slot.scale() -
+                    PasswordCharSlot::kSpawnDiameter) < 0.25f);
     slot.age = PasswordCharSlot::kHoldSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kHoldScale) < 0.02f);
     CHECK(std::fabs(slot.morph()) < 0.02f);
     CHECK(std::fabs(slot.rotationDeg() - 18.f) < 0.5f);
     slot.age = PasswordCharSlot::kHoldSec + PasswordCharSlot::kMorphSec * 0.5f;
     CHECK(slot.morph() > 0.1f && slot.morph() < 0.999f);
+    CHECK(slot.scale() > 1.f && slot.scale() < PasswordCharSlot::kHoldScale);
     CHECK(slot.rotationDeg() > 0.f && slot.rotationDeg() < 18.f);
     slot.age = PasswordCharSlot::kMorphEndSec;
     CHECK(std::fabs(slot.scale() - 1.0f) < 0.01f);

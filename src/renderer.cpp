@@ -1843,7 +1843,7 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   const auto &slots = S.slots();
   const float charSize = Scene::kCharSize * uBar * tbScale;
   const float pad = Scene::kPillPad * uBar * tbScale;
-  const float dotDiameter = Scene::kShapeTargetSize * uBar * tbScale;
+  const float dotDiameter = Scene::kShapeRestSize * uBar * tbScale;
 
   float bx = pivotX + (passBox.x - pivotX) * tbScale;
   float by = pivotY + (passBox.y - pivotY) * tbScale + offsetY;
