@@ -10,6 +10,8 @@ include(CTest)
 
 option(LOGICAL_LOCK_DEV_STUB_PAM
        "INSECURE: replace PAM with a hard-coded test password (development only)" OFF)
+option(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN
+       "Build native logical-settings advanced clock preset picker plugin" ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
@@ -140,6 +142,23 @@ install(FILES data/40-logical-lock.json
         DESTINATION /etc/logical-settings.d)
 install(FILES data/pam.d/logical-lock
         DESTINATION /etc/pam.d)
+
+if(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN)
+    find_package(logical-settings CONFIG REQUIRED)
+    find_package(logical-ui 1 REQUIRED)
+    add_library(logical-lock-clock-picker SHARED src/settings_clock_picker.cpp)
+    set_target_properties(logical-lock-clock-picker PROPERTIES PREFIX "")
+    target_include_directories(logical-lock-clock-picker PRIVATE src)
+    target_compile_options(logical-lock-clock-picker PRIVATE ${WARN})
+    target_link_libraries(logical-lock-clock-picker PRIVATE
+        logical_lock_core
+        logical-settings::plugin-api
+        logical-ui::logical-ui
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO)
+    install(TARGETS logical-lock-clock-picker
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/logical-settings/plugins")
+endif()
 
 if(BUILD_TESTING)
     add_executable(test_core tests/test_core.cpp)
