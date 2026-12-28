@@ -4,7 +4,9 @@
 #include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,6 +29,57 @@ struct Json {
       if (kv.first == key)
         return &kv.second;
     return nullptr;
+  }
+  Json *findMut(std::string_view key) {
+    if (type != Obj)
+      return nullptr;
+    for (auto &kv : o)
+      if (kv.first == key)
+        return &kv.second;
+    return nullptr;
+  }
+  Json &ensurePath(std::string_view dottedPath) {
+    Json *cur = this;
+    if (cur->type != Obj) {
+      cur->type = Obj;
+      cur->o.clear();
+    }
+    while (!dottedPath.empty()) {
+      auto dot = dottedPath.find('.');
+      auto head = dottedPath.substr(0, dot);
+      dottedPath = (dot == std::string_view::npos) ? std::string_view{} : dottedPath.substr(dot + 1);
+      if (head.empty())
+        continue;
+      if (cur->type != Obj) {
+        cur->type = Obj;
+        cur->o.clear();
+      }
+      Json *child = cur->findMut(head);
+      if (!child) {
+        cur->o.emplace_back(std::string(head), Json{});
+        child = &cur->o.back().second;
+      }
+      cur = child;
+    }
+    return *cur;
+  }
+  static Json makeBool(bool v) {
+    Json j;
+    j.type = Bool;
+    j.b = v;
+    return j;
+  }
+  static Json makeNum(double v) {
+    Json j;
+    j.type = Num;
+    j.n = v;
+    return j;
+  }
+  static Json makeStr(std::string v) {
+    Json j;
+    j.type = Str;
+    j.s = std::move(v);
+    return j;
   }
   // Dotted path lookup: "clock.style".
   const Json *path(std::string_view p) const {
@@ -368,6 +421,120 @@ private:
 inline bool parseJson(std::string_view src, Json &out) {
   JsonParser p(src);
   return p.parse(out);
+}
+
+namespace detail {
+inline void appendJsonEscaped(std::string &out, std::string_view s) {
+  out.push_back('"');
+  for (unsigned char c : s) {
+    switch (c) {
+    case '"': out += "\\\""; break;
+    case '\\': out += "\\\\"; break;
+    case '\b': out += "\\b"; break;
+    case '\f': out += "\\f"; break;
+    case '\n': out += "\\n"; break;
+    case '\r': out += "\\r"; break;
+    case '\t': out += "\\t"; break;
+    default:
+      if (c < 0x20u) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "\\u%04x", unsigned(c));
+        out += buf;
+      } else {
+        out.push_back(static_cast<char>(c));
+      }
+      break;
+    }
+  }
+  out.push_back('"');
+}
+
+inline void appendJsonNumber(std::string &out, double n) {
+  if (!std::isfinite(n)) {
+    out += "null";
+    return;
+  }
+  if (n == 0.0) {
+    out.push_back('0');
+    return;
+  }
+  if (std::floor(n) == n && std::fabs(n) < 1e15) {
+    long long iv = static_cast<long long>(n);
+    char buf[32];
+    auto [ptr, ec] = std::to_chars(buf, buf + sizeof buf, iv);
+    if (ec == std::errc{}) {
+      out.append(buf, static_cast<size_t>(ptr - buf));
+      return;
+    }
+  }
+  char buf[64];
+  auto [ptr, ec] = std::to_chars(buf, buf + sizeof buf, n);
+  if (ec == std::errc{})
+    out.append(buf, static_cast<size_t>(ptr - buf));
+  else
+    out += "null";
+}
+
+inline void serializeJsonImpl(const Json &v, std::string &out, int indentStep, int depth) {
+  auto indent = [&](int d) {
+    if (indentStep > 0 && d > 0)
+      out.append(static_cast<size_t>(d * indentStep), ' ');
+  };
+  switch (v.type) {
+  case Json::Null: out += "null"; break;
+  case Json::Bool: out += v.b ? "true" : "false"; break;
+  case Json::Num: appendJsonNumber(out, v.n); break;
+  case Json::Str: appendJsonEscaped(out, v.s); break;
+  case Json::Arr:
+    if (v.a.empty()) {
+      out += "[]";
+      break;
+    }
+    out.push_back('[');
+    if (indentStep > 0)
+      out.push_back('\n');
+    for (size_t i = 0; i < v.a.size(); ++i) {
+      indent(depth + 1);
+      serializeJsonImpl(v.a[i], out, indentStep, depth + 1);
+      if (i + 1 < v.a.size())
+        out.push_back(',');
+      if (indentStep > 0)
+        out.push_back('\n');
+    }
+    indent(depth);
+    out.push_back(']');
+    break;
+  case Json::Obj:
+    if (v.o.empty()) {
+      out += "{}";
+      break;
+    }
+    out.push_back('{');
+    if (indentStep > 0)
+      out.push_back('\n');
+    for (size_t i = 0; i < v.o.size(); ++i) {
+      indent(depth + 1);
+      appendJsonEscaped(out, v.o[i].first);
+      out += (indentStep > 0) ? ": " : ":";
+      serializeJsonImpl(v.o[i].second, out, indentStep, depth + 1);
+      if (i + 1 < v.o.size())
+        out.push_back(',');
+      if (indentStep > 0)
+        out.push_back('\n');
+    }
+    indent(depth);
+    out.push_back('}');
+    break;
+  }
+}
+} // namespace detail
+
+inline std::string serializeJson(const Json &v, int indentStep = 2) {
+  std::string out;
+  detail::serializeJsonImpl(v, out, indentStep, 0);
+  if (indentStep > 0)
+    out.push_back('\n');
+  return out;
 }
 
 } // namespace llock

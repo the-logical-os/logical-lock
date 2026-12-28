@@ -76,6 +76,40 @@ static void testJsonAndConfig() {
   std::string nulStr = j.str("nul", "");
   CHECK(nulStr.find('\0') == std::string::npos);
 
+  // Json mutation (ensurePath) & locale-independent serialization round-trip
+  {
+    Json doc;
+    doc.ensurePath("clock.digital.preset") = Json::makeStr("tall_condensed");
+    doc.ensurePath("clock.digital.showDate") = Json::makeBool(false);
+    doc.ensurePath("background.blur.radius") = Json::makeNum(75.0);
+    doc.ensurePath("background.veilOpacity") = Json::makeNum(0.35);
+    doc.ensurePath("note") = Json::makeStr("a\"b\\c\nd\t\x01");
+    doc.ensurePath("scalar") = Json::makeNum(42.0);
+    // Replacing non-object intermediate key with an object
+    doc.ensurePath("scalar.nested") = Json::makeBool(true);
+    doc.ensurePath("clock.badFloat") = Json::makeNum(std::numeric_limits<double>::quiet_NaN());
+
+    std::string prevLoc;
+    if (const char *cur = std::setlocale(LC_NUMERIC, nullptr))
+      prevLoc = cur;
+    std::setlocale(LC_NUMERIC, "ru_RU.UTF-8");
+    std::string txt = serializeJson(doc, 2);
+    Json round;
+    CHECK(parseJson(txt, round));
+    if (!prevLoc.empty())
+      std::setlocale(LC_NUMERIC, prevLoc.c_str());
+
+    CHECK(round.str("clock.digital.preset", "") == "tall_condensed");
+    CHECK(!round.boolean("clock.digital.showDate", true));
+    CHECK(std::fabs(round.num("background.blur.radius", 0.0) - 75.0) < 1e-9);
+    CHECK(std::fabs(round.num("background.veilOpacity", 0.0) - 0.35) < 1e-9);
+    CHECK(round.str("note", "") == "a\"b\\c\nd\t\x01");
+    CHECK(round.boolean("scalar.nested", false));
+    CHECK(round.path("clock.badFloat") && round.path("clock.badFloat")->type == Json::Null);
+    CHECK(txt.find("75,") == std::string::npos);
+    CHECK(txt.find("0,35") == std::string::npos);
+  }
+
   // Hex color validation
   Rgba c;
   CHECK(parseHexColor("#ff8000", c) && std::fabs(c.r - 1.f) < 1e-3 && std::fabs(c.g - 0.5f) < 0.01f);
