@@ -73,7 +73,7 @@ public:
   static constexpr float kCharSize = 26.f;            // dot pitch (~17 diameter + 9 gap)
   static constexpr float kShapeTargetSize = 17.f;     // password dot diameter
   static constexpr float kPillPad = 10.f;             // horizontal inset inside password pill
-  static constexpr float kMinPillW = 136.f;           // fits placeholder text when empty
+  static constexpr float kMinPillW = 150.f;           // fits placeholder text when empty
   static constexpr float kMaxPillW = 200.f;           // 180 inner content + 20 pad
   static constexpr float kPasswordBoxInnerW = 180.f;
   static constexpr float kShakeDistance = 39.f;        // 30px baseline scaled to larger dots
