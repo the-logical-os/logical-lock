@@ -95,11 +95,13 @@ set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
 # Pure logic (no Wayland / GL): config, palette, springs, scene state machine, shapes.
 add_library(logical_lock_core STATIC
+    src/clock_presets.cpp
     src/config.cpp
     src/scene.cpp
     src/shapes.cpp
     src/layout.cpp
     src/notifications.cpp)
+set_target_properties(logical_lock_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(logical_lock_core PUBLIC src)
 target_compile_options(logical_lock_core PRIVATE ${WARN})
 
