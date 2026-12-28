@@ -24,27 +24,6 @@ float sdRoundBox2D(float px, float py, float bx, float by, float r) {
   return out + in - safeR;
 }
 
-float sdTriangle2D(float px, float py, float ax, float ay, float bx, float by, float cx, float cy) {
-  auto edgeDistSq = [&](float x0, float y0, float x1, float y1, float &s) {
-    float ex = x1 - x0, ey = y1 - y0;
-    float wx = px - x0, wy = py - y0;
-    float ee = std::max(ex * ex + ey * ey, 1e-8f);
-    float t = std::clamp((wx * ex + wy * ey) / ee, 0.f, 1.f);
-    float dx = wx - ex * t, dy = wy - ey * t;
-    s = (ex * wy - ey * wx);
-    return dx * dx + dy * dy;
-  };
-  float s0 = 0.f, s1 = 0.f, s2 = 0.f;
-  float d0 = edgeDistSq(ax, ay, bx, by, s0);
-  float d1 = edgeDistSq(bx, by, cx, cy, s1);
-  float d2 = edgeDistSq(cx, cy, ax, ay, s2);
-  float d = std::sqrt(std::min({d0, d1, d2}));
-  float o = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-  float sgn = o >= 0.f ? 1.f : -1.f;
-  float m = std::min({s0 * sgn, s1 * sgn, s2 * sgn});
-  return m >= 0.f ? -d : d;
-}
-
 float sdRhombus2D(float px, float py, float bx, float by) {
   px = std::fabs(px);
   py = std::fabs(py);
@@ -77,70 +56,81 @@ float sdRegularPentagon(float px, float py, float r) {
 }
 } // namespace
 
-int passwordShapeForIndex(int index) { return ((index % 7) + 7) % 7; }
+int passwordShapeForIndex(int index) {
+  return ((index % kPasswordExpressiveShapeCount) + kPasswordExpressiveShapeCount) %
+         kPasswordExpressiveShapeCount;
+}
 
-float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
+float shapeSignedDistanceMorph(int shapeId, float px, float py, float halfSize, float morph,
+                               float rotationRad) {
   if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(halfSize) || halfSize <= 1e-4f)
     return 1.f;
-  const float x = px / halfSize;
-  const float y = py / halfSize;
+  const float safeMorph = std::isfinite(morph) ? std::clamp(morph, 0.f, 1.f) : 0.f;
+  const float rot = std::isfinite(rotationRad) ? rotationRad : 0.f;
+  const float c = std::cos(rot);
+  const float s = std::sin(rot);
+  const float rx = c * px + s * py;
+  const float ry = -s * px + c * py;
+  const float x = rx / halfSize;
+  const float y = ry / halfSize;
   float d = 1.f;
 
   switch (shapeId) {
+  case PwSquircle: {
+    // Soft rounded square (squircle-like superellipse).
+    d = sdRoundBox2D(x, y, 0.98f, 0.98f, 0.64f);
+    break;
+  }
   case PwClover4Leaf: {
+    // Soft four-leaf clover with connected center.
     constexpr float o = 0.36f;
-    constexpr float r = 0.44f;
+    constexpr float r = 0.48f;
     float d0 = std::hypot(x - o, y - o) - r;
     float d1 = std::hypot(x + o, y - o) - r;
     float d2 = std::hypot(x - o, y + o) - r;
     float d3 = std::hypot(x + o, y + o) - r;
-    d = sminPoly(sminPoly(d0, d1, 0.22f), sminPoly(d2, d3, 0.22f), 0.22f);
+    d = sminPoly(sminPoly(d0, d1, 0.24f), sminPoly(d2, d3, 0.24f), 0.24f);
     break;
   }
-  case PwArrow: {
-    float tri = sdTriangle2D(x, y, 0.f, -0.72f, -0.62f, 0.44f, 0.62f, 0.44f) - 0.14f;
-    float notch = std::hypot(x, y - 0.88f) - 0.56f;
-    d = -sminPoly(-tri, notch, 0.16f);
+  case PwRoundedDiamond: {
+    d = sdRhombus2D(x, y, 0.68f, 0.82f) - 0.18f;
     break;
   }
-  case PwPill: {
-    constexpr float kInvSqrt2 = 0.70710678f;
-    float rx = (x - y) * kInvSqrt2;
-    float ry = (x + y) * kInvSqrt2;
-    d = sdRoundBox2D(rx, ry, 0.80f, 0.42f, 0.42f);
+  case PwSoftPill: {
+    // Upright soft pill / arch.
+    d = sdRoundBox2D(x, y, 0.62f, 0.95f, 0.62f);
     break;
   }
-  case PwSoftBurst: {
-    float r = std::hypot(x, y);
-    float ang = std::atan2(y, x);
-    float R = 0.84f + 0.14f * std::cos(10.f * ang);
-    float dR = -1.4f * std::sin(10.f * ang);
-    float grad = std::sqrt(1.f + std::pow(dR / std::max(r, 0.35f), 2.f));
-    d = (r - R) / grad;
-    break;
-  }
-  case PwDiamond: {
-    d = sdRhombus2D(x, y, 0.54f, 0.74f) - 0.14f;
-    break;
-  }
-  case PwClamShell: {
-    float left = std::hypot(x + 0.34f, y) - 0.46f;
-    float right = std::hypot(x - 0.34f, y) - 0.46f;
-    float body = sdRoundBox2D(x, y, 0.50f, 0.36f, 0.34f);
-    d = sminPoly(sminPoly(left, right, 0.18f), body, 0.16f);
+  case PwSimpleDot: {
+    d = std::hypot(x, y) - 1.0f;
     break;
   }
   case PwPentagon: {
+    // Cookie day bubble (preserves the original compact pentagon token).
     d = sdRegularPentagon(x, y, 0.64f) - 0.16f;
     break;
   }
-  case PwSimpleDot:
-  default:
-    d = std::hypot(x, y) - 0.52f;
+  case PwCookiePill:
+  default: {
+    // Cookie month bubble: diagonal rounded pill token.
+    constexpr float kInvSqrt2 = 0.70710678f;
+    float rxq = (x - y) * kInvSqrt2;
+    float ryq = (x + y) * kInvSqrt2;
+    d = sdRoundBox2D(rxq, ryq, 0.80f, 0.42f, 0.42f);
     break;
+  }
+  }
+
+  if (shapeId <= PwSimpleDot) {
+    const float dCircle = std::hypot(x, y) - 1.0f;
+    d = d + (dCircle - d) * safeMorph;
   }
   float res = d * halfSize;
   return std::isfinite(res) ? res : halfSize;
+}
+
+float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
+  return shapeSignedDistanceMorph(shapeId, px, py, halfSize, 0.f, 0.f);
 }
 
 float cookieSignedDistance(float px, float py, float radius, int sides, bool useSineCookie,

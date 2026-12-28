@@ -28,16 +28,29 @@ struct ButtonFeedback {
   RippleState ripple;
 };
 
-// Matches ii/modules/ii/lock/PasswordChars.qml per-character animations.
+// Material 3 Expressive password dot (keyframes: spawn -> hold shape -> morph to circle).
 struct PasswordCharSlot {
+  static constexpr float kSpawnPeakSec = 0.075f;
+  static constexpr float kSpawnDipSec = 0.140f;
+  static constexpr float kHoldSec = 0.160f;
+  static constexpr float kMorphSec = 0.200f;
+  static constexpr float kMorphEndSec = kHoldSec + kMorphSec; // 360ms
+
   int index = 0;
   int pos = 0;   // stable horizontal slot position so rapid Backspace+type never jumps
-  int shape = PwClover4Leaf;
+  int shape = PwSquircle;
+  float age = 0.f; // seconds since spawn (scaled by motion speed)
+  float startRotationDeg = 0.f;
   Tween opacity; // 0 -> 1 (50ms expressiveEffects)
-  Tween scale;   // 0.5 -> 1.0 (200ms expressiveFastSpatial)
-  Tween size;    // 0 -> 18.0 (250ms expressiveFastSpatial)
   Tween colorT;  // 0 (colPrimary) -> 1 (colOnLayer1) (1000ms expressiveEffects)
+  Tween death;   // 0 -> 1 (120ms) when removed
   bool dying = false;
+
+  void advance(float dt);
+  float scale() const;
+  float rotationDeg() const;
+  float rotationRad() const;
+  float morph() const;
 };
 
 // Matches StyledText.qml animateChange (150ms inSine out -> swap -> 150ms outSine in).
@@ -57,9 +70,13 @@ struct TextChangeAnim {
 
 class Scene {
 public:
-  static constexpr float kCharSize = 20.f;        // PasswordChars.qml charSize
-  static constexpr float kShapeTargetSize = 18.f; // PasswordChars.qml implicitSize target
+  static constexpr float kCharSize = 26.f;            // dot pitch (~17 diameter + 9 gap)
+  static constexpr float kShapeTargetSize = 17.f;     // password dot diameter
+  static constexpr float kPillPad = 10.f;             // horizontal inset inside password pill
+  static constexpr float kMinPillW = 136.f;           // fits placeholder text when empty
+  static constexpr float kMaxPillW = 200.f;           // 180 inner content + 20 pad
   static constexpr float kPasswordBoxInnerW = 180.f;
+  static constexpr float kShakeDistance = 39.f;        // 30px baseline scaled to larger dots
   static constexpr int kMaxVisible = 64;
 
   explicit Scene(const LockConfig &cfg);
@@ -143,6 +160,9 @@ public:
   const LockConfig &config() const { return cfg_; }
 
 private:
+  float pillTargetWidth() const;
+  void markDying(PasswordCharSlot &slot);
+  void clearSlots(float duration = 0.120f);
   void updateScrollAndCursor();
   void syncToggleTweens();
   void stepAll(float dt);
@@ -161,6 +181,7 @@ private:
   Tween clockOpacity_;
   Tween scrollX_;
   Tween cursorX_;
+  Spring pillSpring_;
   Tween hourAngleDeg_;
   Tween minuteAngleDeg_;
   ErrorShake shake_;

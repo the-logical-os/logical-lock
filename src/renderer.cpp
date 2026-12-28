@@ -201,13 +201,13 @@ void main() {
 }
 )";
 
-// True 2D SDF mirror of src/shapes.cpp for all 7 PasswordChars shapes + SimpleDot + OpacityMask + Caret.
+// True 2D SDF mirror of src/shapes.cpp: soft M3 password dots + rotation + circle morph.
 const char *kShapesFS = R"(#version 300 es
 precision highp float;
 #define MAXN 48
 uniform int uN;
-uniform vec4 uA[MAXN];  // cx, cy, halfSizePx, unused
-uniform vec4 uB[MAXN];  // shapeId, opacity, colorT, unused
+uniform vec4 uA[MAXN];  // cx, cy, halfSizePx, rotationRad
+uniform vec4 uB[MAXN];  // shapeId, opacity, colorT, morph (0=shape, 1=circle)
 uniform vec4 uColStart; // colPrimary
 uniform vec4 uColEnd;   // colOnLayer1
 uniform vec4 uClipBox;  // center.xy, half-size.xy (local px)
@@ -228,18 +228,6 @@ float sdRoundBox(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + rr;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr;
 }
-float sdTriangle(vec2 p, vec2 a, vec2 b, vec2 c) {
-  vec2 e0 = b - a, e1 = c - b, e2 = a - c;
-  vec2 v0 = p - a, v1 = p - b, v2 = p - c;
-  vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / max(dot(e0, e0), 1e-6), 0.0, 1.0);
-  vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / max(dot(e1, e1), 1e-6), 0.0, 1.0);
-  vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / max(dot(e2, e2), 1e-6), 0.0, 1.0);
-  float s = sign(e0.x * e2.y - e0.y * e2.x);
-  vec2 d = min(min(vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
-                   vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
-                   vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
-  return -sqrt(max(d.x, 0.0)) * sign(d.y);
-}
 float sdRhombus(vec2 p, vec2 b) {
   p = abs(p);
   float nd = (b.x - 2.0 * p.x) * b.x - (b.y - 2.0 * p.y) * b.y;
@@ -255,42 +243,35 @@ float sdPentagon(vec2 p, float r) {
   p -= vec2(clamp(p.x, -r * k.z, r * k.z), r);
   return length(p) * sign(p.y);
 }
-float evalShape(int id, vec2 p, float halfSize) {
+float evalShapeMorph(int id, vec2 p, float halfSize, float rot, float morph) {
   float hs = max(halfSize, 1e-4);
-  vec2 q = p / hs;
+  float cr = cos(rot), sr = sin(rot);
+  vec2 q = vec2(cr * p.x + sr * p.y, -sr * p.x + cr * p.y) / hs;
   float d = 1.0;
-  if (id == 0) { // PwClover4Leaf
-    float o = 0.36, r = 0.44;
+  if (id == 0) { // PwSquircle
+    d = sdRoundBox(q, vec2(0.98, 0.98), 0.64);
+  } else if (id == 1) { // PwClover4Leaf
+    float o = 0.36, r = 0.48;
     float d0 = length(q - vec2(o, o)) - r;
     float d1 = length(q - vec2(-o, o)) - r;
     float d2 = length(q - vec2(o, -o)) - r;
     float d3 = length(q - vec2(-o, -o)) - r;
-    d = sminPoly(sminPoly(d0, d1, 0.22), sminPoly(d2, d3, 0.22), 0.22);
-  } else if (id == 1) { // PwArrow
-    float tri = sdTriangle(q, vec2(0.0, -0.72), vec2(-0.62, 0.44), vec2(0.62, 0.44)) - 0.14;
-    float notch = length(q - vec2(0.0, 0.88)) - 0.56;
-    d = -sminPoly(-tri, notch, 0.16);
-  } else if (id == 2) { // PwPill
+    d = sminPoly(sminPoly(d0, d1, 0.24), sminPoly(d2, d3, 0.24), 0.24);
+  } else if (id == 2) { // PwRoundedDiamond
+    d = sdRhombus(q, vec2(0.68, 0.82)) - 0.18;
+  } else if (id == 3) { // PwSoftPill
+    d = sdRoundBox(q, vec2(0.62, 0.95), 0.62);
+  } else if (id == 4) { // PwSimpleDot
+    d = length(q) - 1.0;
+  } else if (id == 5) { // PwPentagon
+    d = sdPentagon(q, 0.64) - 0.16;
+  } else { // PwCookiePill
     vec2 rq = vec2(q.x - q.y, q.x + q.y) * 0.70710678;
     d = sdRoundBox(rq, vec2(0.80, 0.42), 0.42);
-  } else if (id == 3) { // PwSoftBurst
-    float r = length(q);
-    float ang = atan(q.y, q.x);
-    float R = 0.84 + 0.14 * cos(10.0 * ang);
-    float dR = -1.4 * sin(10.0 * ang);
-    float grad = sqrt(1.0 + pow(dR / max(r, 0.35), 2.0));
-    d = (r - R) / grad;
-  } else if (id == 4) { // PwDiamond
-    d = sdRhombus(q, vec2(0.54, 0.74)) - 0.14;
-  } else if (id == 5) { // PwClamShell
-    float l = length(q + vec2(0.34, 0.0)) - 0.46;
-    float rt = length(q - vec2(0.34, 0.0)) - 0.46;
-    float body = sdRoundBox(q, vec2(0.50, 0.36), 0.34);
-    d = sminPoly(sminPoly(l, rt, 0.18), body, 0.16);
-  } else if (id == 6) { // PwPentagon
-    d = sdPentagon(q, 0.64) - 0.16;
-  } else { // PwSimpleDot
-    d = length(q) - 0.52;
+  }
+  if (id <= 4) {
+    float dCircle = length(q) - 1.0;
+    d = mix(d, dCircle, clamp(morph, 0.0, 1.0));
   }
   return d * hs;
 }
@@ -311,7 +292,7 @@ void main() {
     vec2 p = vLocal - uA[i].xy;
     if (abs(p.x) > hs * 1.4 || abs(p.y) > hs * 1.4)
       continue;
-    float d = evalShape(int(uB[i].x + 0.5), p, hs);
+    float d = evalShapeMorph(int(uB[i].x + 0.5), p, hs, uA[i].w, uB[i].w);
     // d is already in device px; avoid calling fwidth() inside a divergent branch.
     float cov = clamp(0.5 - d, 0.0, 1.0) * clamp(uB[i].y, 0.0, 1.0);
     vec4 sc = mix(uColStart, uColEnd, clamp(uB[i].z, 0.0, 1.0));
@@ -1302,6 +1283,7 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   lm.clockH = std::max(1.f, clockH);
   lm.quoteW = quoteW;
   lm.quoteH = quoteH;
+  lm.passwordWidth = S.pillWidth();
 
   LockLayout L = makeLockLayout(lm, cfg, S.shakeX() * u);
   // If narrow screen shrank uBar, rescale toolbar text proportionally so proportions stay exact.
@@ -1503,9 +1485,11 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
       ua[0] = bSz * 0.5f;
       ua[1] = bSz * 0.5f;
       ua[2] = bSz * 0.5f;
+      ua[3] = 0.f;
       ub[0] = float(shapeId);
       ub[1] = 1.f;
       ub[2] = 0.f;
+      ub[3] = 0.f;
       glUseProgram(pShapes_);
       setU1i(pShapes_, "uN", 1);
       glUniform4fv(glGetUniformLocation(pShapes_, "uA"), kMaxShapeInstances, ua);
@@ -1531,7 +1515,7 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
     };
     drawBubble(box.x, box.y, PwPentagon, ac.colTertiaryContainer, ac.colOnTertiaryContainer,
                out.dayBubble, fi.dayNumText);
-    drawBubble(box.x + box.w - bSz, box.y + box.h - bSz, PwPill, ac.colSecondaryContainer,
+    drawBubble(box.x + box.w - bSz, box.y + box.h - bSz, PwCookiePill, ac.colSecondaryContainer,
                ac.colOnSecondaryContainer, out.monthBubble, fi.monthNumText);
   } else if (ck.dateStyle == "rect") {
     float rw = 45.f * uClk, rh = 30.f * uClk;
@@ -1839,7 +1823,8 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   const Scene &S = *fi.scene;
   const auto &slots = S.slots();
   const float charSize = Scene::kCharSize * uBar * tbScale;
-  const float pad = 10.f * uBar * tbScale;
+  const float pad = Scene::kPillPad * uBar * tbScale;
+  const float dotDiameter = Scene::kShapeTargetSize * uBar * tbScale;
 
   float bx = pivotX + (passBox.x - pivotX) * tbScale;
   float by = pivotY + (passBox.y - pivotY) * tbScale;
@@ -1854,13 +1839,16 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   int n = 0;
   for (size_t i = start; i < total && n < kMaxShapeInstances; ++i, ++n) {
     const PasswordCharSlot &sl = slots[i];
-    float hs = sl.size.val * 0.5f * uBar * tbScale * std::max(sl.scale.val, 0.f);
+    const float scale = std::max(sl.scale(), 0.f);
+    const float hs = dotDiameter * 0.5f * scale;
     ua[n * 4 + 0] = pad + float(sl.pos) * charSize + charSize * 0.5f - scroll;
     ua[n * 4 + 1] = bh * 0.5f;
     ua[n * 4 + 2] = hs;
+    ua[n * 4 + 3] = sl.rotationRad();
     ubArr[n * 4 + 0] = float(sl.shape);
     ubArr[n * 4 + 1] = std::clamp(sl.opacity.val, 0.f, 1.f);
     ubArr[n * 4 + 2] = std::clamp(sl.colorT.val, 0.f, 1.f);
+    ubArr[n * 4 + 3] = sl.morph();
   }
 
   glUseProgram(pShapes_);
@@ -1875,7 +1863,8 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   setU1(pShapes_, "uClipR", bh * 0.5f);
   float caretX = pad + S.cursorX() * uBar * tbScale - scroll;
   float caretW = 2.f * uBar * tbScale;
-  setU4(pShapes_, "uCaret", caretX, (bh - charSize) * 0.5f, caretW, charSize);
+  float caretH = 20.f * uBar * tbScale;
+  setU4(pShapes_, "uCaret", caretX, (bh - caretH) * 0.5f, caretW, caretH);
   setUC(pShapes_, "uCaretCol", ac.colPrimary);
   setU1(pShapes_, "uAlpha", tbAlpha);
   drawQuad(pShapes_, bx, by, bw, bh, W, H, false);

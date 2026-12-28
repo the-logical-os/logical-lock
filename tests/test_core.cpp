@@ -309,6 +309,47 @@ static void testMotionAndScene() {
   for (int i = 0; i < 6; ++i)
     sh.advance(0.040f);
   CHECK(!sh.active() && sh.offset() == 0.f);
+  ErrorShake scaledShake;
+  scaledShake.distance = Scene::kShakeDistance;
+  scaledShake.trigger();
+  scaledShake.advance(0.050f);
+  CHECK(std::fabs(scaledShake.offset() - (-Scene::kShakeDistance)) < 1.f);
+  CHECK(Scene::kShakeDistance > ErrorShake::kDistance);
+
+  // Password dot keyframes: 0 -> 1.35 -> 1.15 -> settle 1.0, hold shape then morph to circle
+  {
+    PasswordCharSlot slot;
+    slot.shape = PwClover4Leaf;
+    slot.startRotationDeg = 18.f;
+    slot.age = 0.f;
+    CHECK(std::fabs(slot.scale()) < 0.01f);
+    slot.age = PasswordCharSlot::kSpawnPeakSec;
+    CHECK(std::fabs(slot.scale() - 1.35f) < 0.02f);
+    slot.age = PasswordCharSlot::kSpawnDipSec;
+    CHECK(std::fabs(slot.scale() - 1.15f) < 0.02f);
+    slot.age = PasswordCharSlot::kHoldSec;
+    CHECK(std::fabs(slot.morph()) < 0.02f);
+    CHECK(std::fabs(slot.rotationDeg() - 18.f) < 0.5f);
+    slot.age = PasswordCharSlot::kHoldSec + PasswordCharSlot::kMorphSec * 0.5f;
+    CHECK(slot.morph() > 0.1f && slot.morph() < 0.999f);
+    CHECK(slot.rotationDeg() > 0.f && slot.rotationDeg() < 18.f);
+    slot.age = PasswordCharSlot::kMorphEndSec;
+    CHECK(std::fabs(slot.scale() - 1.0f) < 0.01f);
+    CHECK(std::fabs(slot.morph() - 1.f) < 0.001f);
+    CHECK(std::fabs(slot.rotationDeg()) < 0.001f);
+    slot.age = 2.f;
+    CHECK(std::fabs(slot.morph() - 1.f) < 0.001f);
+    // Death shrinks and fades to zero.
+    slot.dying = true;
+    slot.opacity.startFromTo(1.f, 1.f, 0.001f, CurveId::Linear);
+    slot.death.startFromTo(0.f, 1.f, 0.120f, CurveId::EmphasizedAccel);
+    slot.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+    for (int i = 0; i < 4; ++i) {
+      slot.death.advance(0.05f);
+      slot.opacity.advance(0.05f);
+    }
+    CHECK(slot.scale() < 0.01f && slot.opacity.val < 0.01f);
+  }
 
   // Scene full lifecycle + rapid Backspace+type pos stability + idle settling
   LockConfig cfg;
@@ -330,14 +371,36 @@ static void testMotionAndScene() {
 
   // Typing + Backspace + immediate re-type keeps slot pos stable at 2
   sc.wake(t);
+  const float basePillW = sc.pillWidth();
   sc.typed(t);
   sc.typed(t);
   sc.typed(t);
   CHECK(sc.liveCount() == 3);
+  CHECK(sc.slots().back().shape >= PwSquircle && sc.slots().back().shape <= PwSoftPill);
   sc.backspace(t);
   CHECK(sc.liveCount() == 2);
   sc.typed(t);
   CHECK(sc.slots().back().pos == 2);
+  // Dynamic pill width springs wider with more dots then contracts on Backspace.
+  for (int i = 0; i < 5; ++i)
+    sc.typed(t);
+  runFor(sc, t, 0.6);
+  CHECK(sc.pillWidth() > basePillW + 10.f);
+  const float widePillW = sc.pillWidth();
+  sc.backspace(t);
+  sc.backspace(t);
+  runFor(sc, t, 0.8);
+  CHECK(sc.pillWidth() < widePillW - 10.f);
+  // Dot spawns settle into clean circles after the expressive hold/morph.
+  runFor(sc, t, 0.5);
+  for (const auto &slot : sc.slots()) {
+    if (!slot.dying) {
+      CHECK(slot.age >= PasswordCharSlot::kMorphEndSec);
+      CHECK(std::fabs(slot.morph() - 1.f) < 0.01f);
+      CHECK(std::fabs(slot.scale() - 1.f) < 0.05f);
+      CHECK(std::fabs(slot.rotationDeg()) < 0.1f);
+    }
+  }
 
   // Auth fail -> shake + unlockFailed -> typed clears failure
   sc.submit(t);
@@ -345,7 +408,7 @@ static void testMotionAndScene() {
   sc.authResult(false, t);
   CHECK(sc.unlockFailed());
   runFor(sc, t, 0.05);
-  CHECK(std::fabs(sc.shakeX()) > 10.f);
+  CHECK(std::fabs(sc.shakeX()) > 30.f);
   runFor(sc, t, 1.0);
   CHECK(sc.slots().empty() && !sc.active());
   sc.typed(t);
@@ -516,10 +579,18 @@ static void testShapesAndXkb() {
     CHECK(std::isfinite(dIn) && dIn < 0.f);
     CHECK(std::isfinite(dOut) && dOut > 0.f);
     CHECK(std::isfinite(shapeSignedDistance(s, nan, 0.f, 10.f)));
+    CHECK(std::isfinite(shapeSignedDistanceMorph(s, 3.f, -2.f, 10.f, 0.5f, 0.4f)));
+    if (s <= PwSimpleDot) {
+      CHECK(std::fabs(shapeSignedDistanceMorph(s, 0.f, 0.f, 10.f, 1.f, 1.2f) - (-10.f)) <
+            0.01f);
+    }
   }
-  CHECK(passwordShapeForIndex(0) == PwClover4Leaf);
-  CHECK(passwordShapeForIndex(6) == PwPentagon);
-  CHECK(passwordShapeForIndex(7) == PwClover4Leaf);
+  CHECK(passwordShapeForIndex(0) == PwSquircle);
+  CHECK(passwordShapeForIndex(1) == PwClover4Leaf);
+  CHECK(passwordShapeForIndex(2) == PwRoundedDiamond);
+  CHECK(passwordShapeForIndex(3) == PwSoftPill);
+  CHECK(passwordShapeForIndex(4) == PwSquircle);
+  CHECK(passwordShapeForIndex(-1) == PwSoftPill);
 
   for (int sides : {0, 1, 4, 7, 9, 12, 14, 23, 40}) {
     for (bool sine : {false, true}) {

@@ -5,6 +5,63 @@
 
 namespace llock {
 
+namespace {
+float clamp01(float t) { return std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f; }
+float easeOutCubic(float t) {
+  float p = clamp01(t);
+  float inv = 1.f - p;
+  return 1.f - inv * inv * inv;
+}
+float smooth01(float t) {
+  float p = clamp01(t);
+  return p * p * (3.f - 2.f * p);
+}
+} // namespace
+
+void PasswordCharSlot::advance(float dt) {
+  if (!std::isfinite(dt) || dt <= 0.f)
+    return;
+  float step = std::min(dt, 0.05f);
+  age += step;
+  opacity.advance(step);
+  colorT.advance(step);
+  death.advance(step);
+}
+
+float PasswordCharSlot::scale() const {
+  float t = std::isfinite(age) ? std::max(0.f, age) : 0.f;
+  float s = 1.0f;
+  if (t < kSpawnPeakSec) {
+    s = 1.35f * easeOutCubic(t / kSpawnPeakSec);
+  } else if (t < kSpawnDipSec) {
+    float p = (t - kSpawnPeakSec) / (kSpawnDipSec - kSpawnPeakSec);
+    s = 1.35f + (1.15f - 1.35f) * smooth01(p);
+  } else if (t < kMorphEndSec) {
+    float p = (t - kSpawnDipSec) / (kMorphEndSec - kSpawnDipSec);
+    s = 1.15f + (1.0f - 1.15f) * smooth01(p);
+  }
+  float die = clamp01(death.val);
+  return std::max(0.f, s * (1.f - die));
+}
+
+float PasswordCharSlot::morph() const {
+  float t = std::isfinite(age) ? std::max(0.f, age) : 0.f;
+  if (t <= kHoldSec)
+    return 0.f;
+  if (t >= kMorphEndSec)
+    return 1.f;
+  float p = (t - kHoldSec) / kMorphSec;
+  return clamp01(evalCurve(CurveId::ExpressiveEffects, p));
+}
+
+float PasswordCharSlot::rotationDeg() const {
+  return startRotationDeg * (1.f - morph());
+}
+
+float PasswordCharSlot::rotationRad() const {
+  return rotationDeg() * (3.14159265358979f / 180.f);
+}
+
 void TextChangeAnim::init(const std::string &t) {
   currentText = t;
   pendingText.clear();
@@ -64,6 +121,9 @@ void TextChangeAnim::advance(float dt) {
 }
 
 Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cfg)) {
+  pillSpring_.configure(motion::spatialDefault, true, profile_);
+  pillSpring_.snap(kMinPillW);
+  shake_.distance = kShakeDistance;
   toolbarScale_.snap(0.9f);
   toolbarOpacity_.snap(0.f);
   blurT_.snap(0.f);
@@ -90,6 +150,9 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
 void Scene::applyConfig(const LockConfig &cfg) {
   cfg_ = cfg;
   profile_ = MotionProfile::from(cfg);
+  pillSpring_.configure(motion::spatialDefault, true, profile_);
+  pillSpring_.target = pillTargetWidth();
+  shake_.distance = kShakeDistance;
   if (!cfg_.cookie.constantlyRotate)
     cookieRotationDeg_ = 0.f;
 }
@@ -102,6 +165,7 @@ void Scene::start(double now) {
   verifying_ = false;
   unlockFailed_ = false;
   targetAction_ = TargetAction::Unlock;
+  pillSpring_.target = pillTargetWidth();
   syncToggleTweens();
 
   toolbarScale_.startFromTo(0.9f, 1.0f, 0.500f, spatialCurve(CurveId::ExpressiveFastSpatial));
@@ -235,8 +299,28 @@ int Scene::liveCount() const {
   return n;
 }
 
+float Scene::pillTargetWidth() const {
+  const float content = kPillPad * 2.f + float(liveCount()) * kCharSize;
+  return std::clamp(content, kMinPillW, kMaxPillW);
+}
+
+void Scene::markDying(PasswordCharSlot &slot) {
+  if (slot.dying)
+    return;
+  slot.dying = true;
+  slot.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+  slot.death.animateTo(1.f, 0.120f, CurveId::EmphasizedAccel);
+}
+
+void Scene::clearSlots(float duration) {
+  (void)duration;
+  for (auto &s : slots_)
+    markDying(s);
+}
+
 void Scene::updateScrollAndCursor() {
   int n = liveCount();
+  pillSpring_.target = pillTargetWidth();
   float contentW = float(n) * kCharSize;
   float targetScroll = std::max(0.f, contentW - kPasswordBoxInnerW);
   float targetCursor = float(n) * kCharSize;
@@ -258,9 +342,10 @@ void Scene::typed(double now) {
   s.index = idx;
   s.pos = liveCount();
   s.shape = profile_.morph ? passwordShapeForIndex(idx) : PwSimpleDot;
+  const int dir = (idx & 1) ? 1 : -1;
+  s.startRotationDeg =
+      profile_.morph ? float(dir) * (15.f + 2.5f * float(idx % 3)) : 0.f; // +-15..20 deg
   s.opacity.startFromTo(0.f, 1.f, 0.050f, CurveId::ExpressiveEffects);
-  s.scale.startFromTo(0.5f, 1.f, 0.200f, spatialCurve(CurveId::ExpressiveFastSpatial));
-  s.size.startFromTo(0.f, kShapeTargetSize, 0.250f, spatialCurve(CurveId::ExpressiveFastSpatial));
   s.colorT.startFromTo(0.f, 1.f, 1.000f, CurveId::ExpressiveEffects);
   slots_.push_back(s);
   updateScrollAndCursor();
@@ -276,9 +361,7 @@ void Scene::backspace(double now) {
   }
   for (auto it = slots_.rbegin(); it != slots_.rend(); ++it) {
     if (!it->dying) {
-      it->dying = true;
-      it->scale.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
-      it->opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+      markDying(*it);
       break;
     }
   }
@@ -302,15 +385,10 @@ void Scene::authResult(bool ok, double now) {
   }
   // LockContext.qml: clear text, set screenUnlockFailed = true, trigger ErrorShakeAnimation.
   unlockFailed_ = true;
-  for (auto &s : slots_) {
-    if (!s.dying) {
-      s.dying = true;
-      s.scale.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
-      s.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
-    }
-  }
+  clearSlots();
   nextIndex_ = 0;
   updateScrollAndCursor();
+  shake_.distance = kShakeDistance;
   shake_.trigger();
   touch(now);
 }
@@ -321,13 +399,7 @@ void Scene::collapse(double now) {
   overflow_ = 0;
   nextIndex_ = 0;
   collapsed_ = true;
-  for (auto &s : slots_) {
-    if (!s.dying) {
-      s.dying = true;
-      s.scale.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
-      s.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
-    }
-  }
+  clearSlots();
   updateScrollAndCursor();
   touch(now);
 }
@@ -383,11 +455,13 @@ void Scene::stepAll(float dt) {
         b.ripple.active = false;
     }
   }
-  for (auto &s : slots_) {
-    s.opacity.advance(dt);
-    s.scale.advance(dt);
-    s.size.advance(dt);
-    s.colorT.advance(dt);
+  for (auto &s : slots_)
+    s.advance(dt);
+  float springRem = dt;
+  while (springRem > 0.f) {
+    float sub = std::min(springRem, kStep);
+    pillSpring_.step(sub);
+    springRem -= sub;
   }
   if (cfg_.cookie.constantlyRotate && started_ && !unlocking_) {
     // 360 deg over 30s (RotationAnimation from: 360 to: 0 duration: 30000)
@@ -421,7 +495,8 @@ void Scene::advance(double now) {
 
   slots_.erase(std::remove_if(slots_.begin(), slots_.end(),
                               [](const PasswordCharSlot &s) {
-                                return s.dying && !s.opacity.running && s.opacity.val <= 0.005f;
+                                return s.dying && !s.opacity.running && s.opacity.val <= 0.005f &&
+                                       !s.death.running;
                               }),
                slots_.end());
 }
@@ -444,8 +519,11 @@ bool Scene::active() const {
     if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
       return true;
   }
+  if (!pillSpring_.settled(0.01f))
+    return true;
   for (const auto &s : slots_) {
-    if (s.dying || s.opacity.running || s.scale.running || s.size.running || s.colorT.running)
+    if (s.dying || s.opacity.running || s.colorT.running || s.death.running ||
+        s.age < PasswordCharSlot::kMorphEndSec)
       return true;
   }
   return false;
@@ -476,6 +554,9 @@ float Scene::zoom() const {
 
 float Scene::clockAlpha() const { return std::clamp(clockOpacity_.val, 0.f, 1.f); }
 
-float Scene::pillWidth() const { return std::max(200.f, float(liveCount()) * kCharSize); }
+float Scene::pillWidth() const {
+  float w = std::isfinite(pillSpring_.x) ? pillSpring_.x : kMinPillW;
+  return std::clamp(w, kMinPillW, kMaxPillW);
+}
 
 } // namespace llock

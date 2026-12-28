@@ -67,6 +67,7 @@ struct LockMetrics {
   float clockH = 0;
   float quoteW = 0;
   float quoteH = 0;
+  float passwordWidth = 0; // desired logical password pill width (0 = 200 default)
 };
 
 // Reference 1920x1080 -> 1.0, safely clamped for 640x480 .. 5120x1440 & portrait.

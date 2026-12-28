@@ -306,6 +306,7 @@ struct Tween {
 struct ErrorShake {
   static constexpr float kDistance = 30.f;
   static constexpr float kTotalSec = 0.210f;
+  float distance = kDistance;
   float elapsed = 0.f;
   bool running = false;
 
@@ -331,7 +332,7 @@ struct ErrorShake {
     if (!running || !std::isfinite(elapsed))
       return 0.f;
     const float t = elapsed;
-    constexpr float d = kDistance;
+    const float d = (std::isfinite(distance) && distance > 0.f) ? distance : kDistance;
     if (t < 0.050f)
       return -d * (t / 0.050f);
     if (t < 0.100f)

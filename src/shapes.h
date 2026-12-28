@@ -3,24 +3,32 @@
 
 namespace llock {
 
-// Exact 7 password character shapes from ii/modules/ii/lock/PasswordChars.qml + simple dot.
+// Soft Material 3 password dot shapes + circle morph target, plus two cookie bubble shapes.
 enum PasswordShapeId {
-  PwClover4Leaf = 0,
-  PwArrow = 1,
-  PwPill = 2,
-  PwSoftBurst = 3,
-  PwDiamond = 4,
-  PwClamShell = 5,
-  PwPentagon = 6,
-  PwSimpleDot = 7,
-  PwShapeCount = 8
+  PwSquircle = 0,
+  PwClover4Leaf = 1,
+  PwRoundedDiamond = 2,
+  PwSoftPill = 3,
+  PwSimpleDot = 4,
+  PwPentagon = 5,
+  PwCookiePill = 6,
+  PwShapeCount = 7,
+  PwDiamond = PwRoundedDiamond,
+  PwPill = PwSoftPill
 };
 
-// Returns PwClover4Leaf..PwPentagon cycling deterministically by index (i % 7).
+// Number of expressive shapes cycled while typing (before each dot settles to a circle).
+inline constexpr int kPasswordExpressiveShapeCount = 4;
+
+// Cycles soft M3 shapes (squircle, clover, rounded diamond, soft pill) by index.
 int passwordShapeForIndex(int index);
 
-// True 2D signed distance in px (negative inside, positive outside) for PasswordChars shapes.
+// True 2D signed distance in px (negative inside, positive outside) for a shape.
 float shapeSignedDistance(int shapeId, float px, float py, float halfSize);
+
+// Shape SDF with rotation (radians) and morph toward a clean circle (0 = shape, 1 = circle).
+float shapeSignedDistanceMorph(int shapeId, float px, float py, float halfSize, float morph,
+                               float rotationRad);
 
 // True 2D signed distance in px for MaterialCookie / SineCookie body.
 float cookieSignedDistance(float px, float py, float radius, int sides, bool useSineCookie,

@@ -77,7 +77,10 @@ LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float sha
   const float batTextW = safePos(m.batteryTextW);
 
   const float fpFixed = m.fingerprintsConfigured ? (10.f + 23.f + 6.f + barSp) : 0.f;
-  const float mainFixed = barPad * 2.f + fpFixed + 200.f + barSp + innerH;
+  const float requestedPassW =
+      (std::isfinite(m.passwordWidth) && m.passwordWidth > 0.f) ? m.passwordWidth : 200.f;
+  const float passBase = std::clamp(requestedPassW, 120.f, 240.f);
+  const float mainFixed = barPad * 2.f + fpFixed + passBase + barSp + innerH;
 
   const float userFixed = 8.f + 10.f + iconSz + 4.f + 10.f;
   const float langFixed = iconSz + 8.f + 8.f + (capsTextW > 0.f ? 6.f : 0.f);
@@ -153,7 +156,7 @@ LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float sha
       L.fingerprint = {x + 10.f * uBar, innerY, 23.f * uBar, iH};
       x += (10.f + 23.f + 6.f) * uBar + sp;
     }
-    const float passW = 200.f * uBar;
+    const float passW = passBase * uBar;
     L.passwordBox = {x + safeShake, innerY, passW, iH};
     x += passW + sp;
     L.confirmBtn = {x, innerY, iH, iH};
