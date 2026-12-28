@@ -616,6 +616,30 @@ void App::stopWallpaperThread() {
     close(wallFd_);
     wallFd_ = -1;
   }
+  wallDecodePending_ = false;
+}
+
+void App::waitForWallpaperPreload() {
+  if (!wallDecodePending_ || wallFd_ < 0)
+    return;
+  pollfd p{wallFd_, POLLIN, 0};
+  int rc = 0;
+  do {
+    rc = poll(&p, 1, 5000);
+  } while (rc < 0 && errno == EINTR);
+  if (rc <= 0) {
+    LLOG("wallpaper preload timed out; continuing without blocking lock");
+    return;
+  }
+  uint64_t n = 0;
+  if (read(wallFd_, &n, sizeof n) < 0) {
+  }
+  stopWallpaperThread();
+  if (wallW_ > 0 && wallH_ > 0)
+    renderer_.setWallpaper(std::move(wallPixels_), wallW_, wallH_);
+  else
+    renderer_.setWallpaper({}, 0, 0);
+  wallW_ = wallH_ = 0;
 }
 
 void App::startWallpaperDecode() {
@@ -635,6 +659,7 @@ void App::startWallpaperDecode() {
   wallFd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (wallFd_ < 0)
     return;
+  wallDecodePending_ = true;
   std::string path = cfg_.wallpaperPath;
   wallThread_ = std::thread([this, path] {
     constexpr int kMaxSrcDim = 16384;
@@ -1273,16 +1298,19 @@ void App::draw(Output *o) {
     doUnlock();
     return;
   }
+  const int W = std::max(1, int(std::lround(double(o->w) * double(o->scale))));
+  const int H = std::max(1, int(std::lround(double(o->h) * double(o->scale))));
   if (!sceneStarted_) {
+    // Preload/upload wallpaper and prepare blur FBOs before frame 0/timer start.
+    renderer_.prepareBackground(o->gl, W, H, o->scale, cfg_.blurEnable);
     sceneStarted_ = true;
     scene_->start(nowSeconds());
+  } else {
+    advanceScene();
   }
-  advanceScene();
   o->wantDraw = false;
 
   FrameInfo fi = makeFrameInfo();
-  int W = std::max(1, int(std::lround(double(o->w) * double(o->scale))));
-  int H = std::max(1, int(std::lround(double(o->h) * double(o->scale))));
   renderer_.render(o->gl, W, H, o->scale, fi);
   o->layout = fi.layout;
 
@@ -1562,6 +1590,9 @@ int App::run() {
   loadPaletteSafe(pal_);
   userText_ = pam_.user().empty() ? (std::getenv("USER") ? std::getenv("USER") : "user")
                                   : pam_.user();
+  // Start decoding the wallpaper immediately so it overlaps PAM/Wayland/EGL
+  // startup and is ready before the first frame is ever drawn.
+  startWallpaperDecode();
   LLOG("startup: config loaded (style=%s, wallpaper='%s')",
        cfg_.clockStyle == ClockStyle::Cookie ? "cookie" : "digital", cfg_.wallpaperPath.c_str());
 
@@ -1631,6 +1662,9 @@ int App::run() {
   refreshBattery(true);
   refreshNotifications();
   refreshXkbState();
+  // Ensure wallpaper pixels are decoded before locking/frame 0 so the dark
+  // fallback gradient never flashes while waiting for image loading.
+  waitForWallpaperPreload();
 
   // 5. All critical checks succeeded — acquire session lock now.
   LLOG("startup: acquiring ext_session_lock_v1");
@@ -1643,7 +1677,6 @@ int App::run() {
   for (auto &o : outputs_)
     createLockSurface(o.get());
   wl_display_flush(dpy_);
-  startWallpaperDecode();
 
   const char *why = "running_ cleared";
   while (running_) {

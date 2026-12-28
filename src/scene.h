@@ -85,13 +85,11 @@ public:
   static constexpr float kMaxPillW = 200.f;           // 180 inner content + 20 pad
   static constexpr float kPasswordBoxInnerW = 180.f;
   static constexpr float kShakeDistance = 39.f;        // 30px baseline scaled to larger dots
-  static constexpr float kEnterDurationSec = 0.300f;   // enter crossfade 280-340 ms
-  static constexpr float kExitDurationSec = 0.220f;    // unlock exit 200-240 ms
-  static constexpr double kUnlockDurationSec = 0.220;  // unlock_and_destroy deadline
-  static constexpr float kExitLiftPx = 14.f;           // gentle upward diffuse lift (logical px)
-  static constexpr float kExitScaleMax = 0.02f;        // 1.0 -> 1.02 max
-  static constexpr float kClockRevealDelaySec = 0.0f;
-  static constexpr float kToolbarRevealDelaySec = 0.09f;
+  static constexpr float kEnterDurationSec = 0.350f;   // enter blur/scrim/UI 320-380 ms
+  static constexpr float kExitDurationSec = 0.300f;    // unlock exit 260-320 ms
+  static constexpr double kUnlockDurationSec = 0.300;  // unlock_and_destroy deadline
+  static constexpr float kEnterOffsetPx = 18.f;        // enter glide: +18u -> 0
+  static constexpr float kExitLiftPx = 10.f;           // exit gentle upward drift ~10u
   static constexpr int kMaxVisible = 64;
 
   explicit Scene(const LockConfig &cfg);
@@ -131,8 +129,11 @@ public:
   void advance(double now);
   bool active() const;
   bool unlocking() const { return unlocking_; }
+  bool entering() const {
+    return started_ && !unlocking_ && enterElapsed_ < kEnterDurationSec;
+  }
   bool unlockFinished() const {
-    return unlocking_ && unlockElapsed_ >= float(kUnlockDurationSec);
+    return unlocking_ && unlockElapsed_ >= float(kUnlockDurationSec) - 1e-4f;
   }
   double nextDeadline() const;
 
@@ -141,7 +142,7 @@ public:
   float scrimAlpha() const;
   float zoom() const;
   float enterProgress() const;
-  float wallpaperAlpha() const { return enterProgress(); }
+  float wallpaperAlpha() const { return 1.f; } // wallpaper shown from frame 0
   float wallpaperScale() const;
   float toolbarScale() const;
   float toolbarOffsetY() const;
@@ -195,17 +196,13 @@ private:
   MotionProfile profile_;
   std::vector<PasswordCharSlot> slots_;
 
-  Spring toolbarScaleSp_;
   Spring toolbarOffsetSp_;
-  Spring clockScaleSp_;
   Spring clockOffsetSp_;
   Tween toolbarOpacity_;
   Tween blurT_;
-  Tween zoomT_;
+  Tween scrimT_;
   Tween clockOpacity_;
-  Tween enterCrossfade_;
-  Tween exitLift_;
-  Tween exitScale_;
+  Tween exitDrift_;
   Tween scrollX_;
   Tween cursorX_;
   Spring pillSpring_;
@@ -232,8 +229,6 @@ private:
   double lastInput_ = 0.0;
   float unlockElapsed_ = 0.f;
   float enterElapsed_ = 0.f;
-  bool clockEnterStarted_ = false;
-  bool toolbarEnterStarted_ = false;
   int nextIndex_ = 0;
   int overflow_ = 0;
 };

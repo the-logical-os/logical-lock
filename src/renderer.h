@@ -113,6 +113,9 @@ public:
 
   void setWallpaper(std::vector<uint8_t> &&rgba, int w, int h);
   bool hasWallpaper() const { return wallW_ > 0; }
+  // Uploads the pending wallpaper texture and builds the blur pyramid for this
+  // output. Call before starting the enter timer/first frame so no fallback flashes.
+  void prepareBackground(OutputGL &out, int W, int H, float scale, bool blurEnable);
 
   void render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi);
 

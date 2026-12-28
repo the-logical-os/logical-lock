@@ -92,6 +92,7 @@ private:
   void handleInotify();
   void startWallpaperDecode();
   void stopWallpaperThread();
+  void waitForWallpaperPreload();
   void wakeAll();
   void requestDraw(Output *o);
   void draw(Output *o);
@@ -194,6 +195,7 @@ private:
 
   // Wallpaper decoding (CPU only; GL upload happens on the render thread).
   int wallFd_ = -1;
+  bool wallDecodePending_ = false;
   std::thread wallThread_;
   std::vector<uint8_t> wallPixels_;
   int wallW_ = 0, wallH_ = 0;

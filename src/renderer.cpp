@@ -96,7 +96,6 @@ uniform float uZoom;
 uniform float uBlurAmt;
 uniform float uHasWall;
 uniform float uHasBlur;
-uniform float uEnter;    // 0 = clean tonal scrim, 1 = full wallpaper layer
 uniform vec4 uVeil;      // Background.qml colLayer0Base + veil alpha
 uniform vec3 uBase;      // Fallback tonal gradient base
 uniform vec3 uBaseAccent;// Fallback tonal gradient accent
@@ -104,9 +103,8 @@ uniform vec2 uRes;
 in vec2 vUv;
 out vec4 o;
 void main() {
-  float enter = clamp(uEnter, 0.0, 1.0);
-  // Entering wallpaper settles subtly from 1.03 -> 1.0 scale.
-  float z = max(uZoom, 1.0) * mix(1.03, 1.0, enter);
+  // Wallpaper is always locked at 1.0 scale during enter and exit.
+  float z = max(uZoom, 1.0);
   vec2 c = (vUv - 0.5) / z + 0.5;
   vec2 aspect = vec2(uRes.x / max(uRes.y, 1.0), 1.0);
   float dist = length((vUv - 0.5) * aspect);
@@ -115,11 +113,10 @@ void main() {
 
   vec3 sharp = texture(uWall, (c - 0.5) * uCover + 0.5).rgb;
   vec3 blur = uHasBlur > 0.5 ? texture(uBlur, c).rgb : sharp;
+  // Continuous sharp <-> fully-blurred blend; no per-level pops or steps.
   vec3 wallCol = mix(sharp, blur, clamp(uBlurAmt, 0.0, 1.0));
-  vec3 endCol = mix(fallback, wallCol, uHasWall);
-  endCol = mix(endCol, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
-  // Single continuous crossfade from clean tonal scrim to wallpaper layer.
-  vec3 col = mix(fallback, endCol, enter);
+  vec3 col = mix(fallback, wallCol, uHasWall);
+  col = mix(col, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
   o = vec4(col, 1.0);
 }
 )";
@@ -878,6 +875,29 @@ void Renderer::setWallpaper(std::vector<uint8_t> &&rgba, int w, int h) {
   ++wallGen_;
 }
 
+void Renderer::prepareBackground(OutputGL &out, int W, int H, float scale, bool blurEnable) {
+  if (!ready_ || W <= 0 || H <= 0 || !std::isfinite(scale) || scale <= 0.f)
+    return;
+  if (!pendingWall_.empty())
+    uploadWallpaper();
+  const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
+  if (hasWall && blurEnable &&
+      (out.sizeW != W || out.sizeH != H || out.blurGeneration != wallGen_ ||
+       std::fabs(out.blurRadiusBuilt - 100.f) > 0.5f)) {
+    buildBlur(out, W, H, scale);
+  }
+  if (!hasWall && wallTex_ != 0) {
+    glDeleteTextures(1, &wallTex_);
+    wallTex_ = 0;
+    for (auto &l : out.lvl)
+      l.destroy();
+    out.levels = 0;
+    out.sizeW = out.sizeH = 0;
+    out.blurRadiusBuilt = -1.f;
+    out.blurGeneration = 0;
+  }
+}
+
 void Renderer::uploadWallpaper() {
   if (pendingWall_.empty() || wallW_ <= 0 || wallH_ <= 0)
     return;
@@ -1069,24 +1089,8 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   const LockConfig &cfg = *fi.cfg;
   const AppearanceColors ac = deriveAppearance(pal, cfg.extraBackgroundTint);
 
-  if (!pendingWall_.empty())
-    uploadWallpaper();
+  prepareBackground(out, W, H, scale, cfg.blurEnable);
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
-  if (hasWall && cfg.blurEnable &&
-      (out.sizeW != W || out.sizeH != H || out.blurGeneration != wallGen_ ||
-       std::fabs(out.blurRadiusBuilt - 100.f) > 0.5f)) {
-    buildBlur(out, W, H, scale);
-  }
-  if (!hasWall && wallTex_ != 0 && wallW_ == 0) {
-    glDeleteTextures(1, &wallTex_);
-    wallTex_ = 0;
-    for (auto &l : out.lvl)
-      l.destroy();
-    out.levels = 0;
-    out.sizeW = out.sizeH = 0;
-    out.blurRadiusBuilt = -1.f;
-    out.blurGeneration = 0;
-  }
 
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, W, H);
@@ -1109,7 +1113,6 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   setU1(pComp_, "uBlurAmt", S.blurAmount());
   setU1(pComp_, "uHasWall", hasWall ? 1.f : 0.f);
   setU1(pComp_, "uHasBlur", hasBlur ? 1.f : 0.f);
-  setU1(pComp_, "uEnter", S.enterProgress());
   setU4(pComp_, "uVeil", ac.colLayer0Base.r, ac.colLayer0Base.g, ac.colLayer0Base.b, S.scrimAlpha());
   glUniform3f(glGetUniformLocation(pComp_, "uBase"), pal.background.r, pal.background.g,
               pal.background.b);
