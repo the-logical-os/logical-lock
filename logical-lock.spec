@@ -24,6 +24,9 @@ BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(cairo)
 BuildRequires:  pkgconfig(pangocairo)
 BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
+BuildRequires:  pkgconfig(librsvg-2.0)
+BuildRequires:  logical-settings-devel
+BuildRequires:  logical-ui-devel
 
 Requires:       pam
 Requires:       font(googlesansflex)
@@ -53,6 +56,7 @@ thread, and integrates with logical-settings via a Lockscreen page.
 %{_bindir}/%{name}
 %config(noreplace) %{_sysconfdir}/pam.d/%{name}
 %{_sysconfdir}/logical-settings.d/40-logical-lock.json
+%{_libdir}/logical-settings/plugins/logical-lock-clock-picker.so
 
 %changelog
 * Sun Dec 27 2026 fb24m <hello@fb24m.ru> - 1.0.0-1

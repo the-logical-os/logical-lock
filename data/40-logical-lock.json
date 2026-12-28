@@ -117,24 +117,65 @@
             }
           ]
         },
-        {
-          "type": "subsection",
-          "label": "Digital clock",
-          "visibleWhen": "clock.style == 'digital'",
-          "items": [
-            { "type": "toggle", "key": "clock.digital.vertical", "label": "Vertical layout", "default": false },
-            { "type": "toggle", "key": "clock.digital.showDate", "label": "Show date", "default": true },
-            { "type": "toggle", "key": "clock.digital.animateChange", "label": "Animate time change", "default": true },
-            { "type": "input", "key": "clock.digital.font.family", "label": "Font family", "placeholder": "Google Sans Flex", "default": "Google Sans Flex" },
-            { "type": "slider", "key": "clock.digital.font.size", "label": "Font size", "min": 40, "max": 300, "step": 2, "integer": true, "unit": "px", "default": 90 },
-            { "type": "toggle", "key": "clock.digital.variableAxes", "label": "Variable font axes", "default": true },
-            { "type": "slider", "key": "clock.digital.font.weight", "label": "Weight (wght)", "min": 100, "max": 1000, "step": 25, "integer": true, "default": 350, "enabledWhen": "clock.digital.variableAxes" },
-            { "type": "slider", "key": "clock.digital.font.width", "label": "Width (wdth)", "min": 25, "max": 150, "step": 5, "integer": true, "default": 100, "enabledWhen": "clock.digital.variableAxes" },
-            { "type": "slider", "key": "clock.digital.font.roundness", "label": "Roundness (ROND)", "min": 0, "max": 100, "step": 5, "integer": true, "default": 0, "enabledWhen": "clock.digital.variableAxes" }
-          ]
-        },
         { "type": "toggle", "key": "clock.quote.enable", "label": "Show quote", "icon": "format_quote", "default": false },
         { "type": "input", "key": "clock.quote.text", "label": "Quote text", "placeholder": "Optional message", "default": "", "enabledWhen": "clock.quote.enable" }
+      ]
+    },
+    {
+      "id": "logical-lock.digital-clock",
+      "page": "lockscreen",
+      "title": "Digital clock",
+      "description": "Curated Material 3 Expressive clock presets, color and size",
+      "icon": "schedule",
+      "priority": 15,
+      "config": "lock",
+      "mode": "advanced",
+      "plugin": "logical-lock-clock-picker.so",
+      "visibleWhen": "clock.style == 'digital'",
+      "items": [
+        {
+          "type": "choose",
+          "style": "chips",
+          "key": "clock.digital.preset",
+          "label": "Clock style",
+          "default": "stacked_bold",
+          "options": [
+            { "label": "Stacked Bold", "value": "stacked_bold" },
+            { "label": "Tall Condensed", "value": "tall_condensed" },
+            { "label": "Clean Horizontal", "value": "clean_horizontal" },
+            { "label": "Expressive Rounded", "value": "expressive_rounded" },
+            { "label": "Editorial Side", "value": "editorial_side" },
+            { "label": "Minimal Thin", "value": "minimal_thin" },
+            { "label": "Wide Display", "value": "wide_display" }
+          ]
+        },
+        {
+          "type": "choose",
+          "style": "chips",
+          "key": "clock.digital.colorRole",
+          "label": "Color",
+          "default": "on_surface",
+          "options": [
+            { "label": "Primary", "value": "primary" },
+            { "label": "Surface", "value": "on_surface" },
+            { "label": "Secondary", "value": "secondary" },
+            { "label": "Tertiary", "value": "tertiary" }
+          ]
+        },
+        {
+          "type": "choose",
+          "style": "segmented",
+          "key": "clock.digital.size",
+          "label": "Size",
+          "default": "medium",
+          "options": [
+            { "label": "Small", "value": "small" },
+            { "label": "Medium", "value": "medium" },
+            { "label": "Large", "value": "large" }
+          ]
+        },
+        { "type": "toggle", "key": "clock.digital.showDate", "label": "Show date", "default": true },
+        { "type": "toggle", "key": "clock.digital.animateChange", "label": "Animate time change", "default": true }
       ]
     },
     {
