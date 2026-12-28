@@ -179,10 +179,21 @@ bool hasFontFamily(const std::string &family) {
 }
 
 std::string resolveFontFamily(const std::string &preferred, const std::string &fallback) {
+  return resolveFontFamily(preferred, fallback, "Sans");
+}
+
+std::string resolveFontFamily(const std::string &preferred, const std::string &fallback,
+                              const std::string &genericFallback) {
   if (!preferred.empty() && hasFontFamily(preferred))
     return preferred;
   if (!fallback.empty() && hasFontFamily(fallback))
     return fallback;
+  if (!genericFallback.empty()) {
+    // Pango resolves generic CSS-style family aliases such as Sans/Serif/Monospace.
+    if (genericFallback == "Sans" || genericFallback == "Serif" ||
+        genericFallback == "Monospace" || hasFontFamily(genericFallback))
+      return genericFallback;
+  }
   return "Sans";
 }
 

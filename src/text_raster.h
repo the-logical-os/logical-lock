@@ -35,6 +35,8 @@ struct TextBitmap {
 
 bool hasFontFamily(const std::string &family);
 std::string resolveFontFamily(const std::string &preferred, const std::string &fallback);
+std::string resolveFontFamily(const std::string &preferred, const std::string &fallback,
+                              const std::string &genericFallback);
 TextBitmap rasterizeText(const std::string &utf8, const FontSpec &spec);
 TextBitmap rasterizeSymbol(const std::string &ligature, double px, bool filled);
 std::string fontKey(const std::string &text, const FontSpec &s);

@@ -1177,8 +1177,13 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
     const std::string dispMin =
         S.clockMinAnim().currentText.empty() ? fi.clockMinText : S.clockMinAnim().currentText;
 
+    const std::string digitalFont =
+        resolveFontFamily(preset.preferredFont, preset.fallbackFont, preset.genericFallback);
+    const float datePx = std::max(10.f * scale, preset.datePx * sizeMul * u);
+    const float dateGap = preset.dateGapPx * sizeMul * u;
+
     FontSpec df;
-    df.family = resolveFontFamily(preset.preferredFont, preset.fallbackFont);
+    df.family = digitalFont;
     df.px = std::max(16.f * scale, preset.basePx * sizeMul * u);
     df.weight = preset.weight;
     df.width = preset.width;
@@ -1193,33 +1198,37 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
         (!fi.dateWeekdayText.empty() || !fi.dateShortText.empty());
     float sideDateColW = 0.f;
     float sideDateColH = 0.f;
-    float sideGap = preset.dateGapPx * u;
-    float dividerW = std::max(1.f, 1.5f * u);
-    float sideLineGap = 5.f * u;
+    const float sideGap = dateGap;
+    const float dividerW = std::max(1.f, 1.25f * u);
+    const float sideLineGap = 5.f * sizeMul * u;
 
-    if (hasSideDate) {
+    auto updateSideDate = [&](float px) {
       FontSpec wf;
-      wf.family = cfg.fontExpressive;
-      wf.px = std::max(10.f * scale, preset.datePx * u);
-      wf.weight = 600;
+      wf.family = digitalFont;
+      wf.px = std::max(9.f * scale, px);
+      wf.weight = 650;
       wf.variable = false;
       wf.padding = 3;
       updateText(out.dateWeekday, fi.dateWeekdayText, wf);
 
       FontSpec sf = wf;
-      sf.weight = 400;
-      sf.px = std::max(10.f * scale, (preset.datePx - 1.f) * u);
+      sf.weight = 500;
       updateText(out.dateShort, fi.dateShortText, sf);
 
       sideDateColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
       sideDateColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
-    }
+    };
+
+    if (hasSideDate)
+      updateSideDate(datePx);
 
     auto measureDigital = [&]() {
       if (preset.layout == ClockPresetLayout::Stacked) {
         updateText(out.clockHour, dispHour, df);
         updateText(out.clockMin, dispMin, df);
-        float lineGap = std::max(2.f * u, float(df.px) * preset.lineGapRatio);
+        const float avgLineInk = 0.5f * (inkH(out.clockHour) + inkH(out.clockMin));
+        const float lineGap =
+            std::max(2.f * u, float(df.px) * preset.lineGapRatio - avgLineInk);
         clockW = std::max(inkW(out.clockHour), inkW(out.clockMin));
         clockH = inkH(out.clockHour) + lineGap + inkH(out.clockMin);
       } else {
@@ -1238,36 +1247,22 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
     if (clockW > maxAllowedW && clockW > 1.f) {
       float shrink = maxAllowedW / clockW;
       df.px = std::max(double(16.f * scale), df.px * double(shrink));
-      if (hasSideDate && shrink < 0.9f) {
-        FontSpec wf;
-        wf.family = cfg.fontExpressive;
-        wf.px = std::max(9.f * scale, preset.datePx * u * shrink);
-        wf.weight = 600;
-        wf.variable = false;
-        wf.padding = 3;
-        updateText(out.dateWeekday, fi.dateWeekdayText, wf);
-        FontSpec sf = wf;
-        sf.weight = 400;
-        sf.px = std::max(9.f * scale, (preset.datePx - 1.f) * u * shrink);
-        updateText(out.dateShort, fi.dateShortText, sf);
-        sideDateColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
-        sideDateColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
-        sideGap *= shrink;
-      }
+      if (hasSideDate && shrink < 0.95f)
+        updateSideDate(datePx * shrink);
       measureDigital();
     }
 
     if (cfg.digital.showDate && preset.layout != ClockPresetLayout::EditorialSide &&
         !fi.dateLongText.empty()) {
       FontSpec ddf;
-      ddf.family = cfg.fontExpressive;
-      ddf.px = std::max(10.f * scale, preset.datePx * u);
-      ddf.weight = 400;
+      ddf.family = digitalFont;
+      ddf.px = datePx;
+      ddf.weight = 500;
       ddf.variable = false;
       ddf.padding = 3;
       updateText(out.dateLong, fi.dateLongText, ddf);
       clockW = std::max(clockW, inkW(out.dateLong));
-      clockH += preset.dateGapPx * u + inkH(out.dateLong);
+      clockH += dateGap + inkH(out.dateLong);
     }
   }
 
@@ -1623,6 +1618,8 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
   const Scene &S = *fi.scene;
   const LockConfig &cfg = *fi.cfg;
   const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
+  const float sizeMul = digitalSizeMultiplier(cfg.digital.size);
+  const float dateGap = preset.dateGapPx * sizeMul * u;
   Rgba fg = clockColor(*fi.pal, cfg.digital.colorRole);
   Rgba dateFg = withAlpha(fg, 0.86f);
   Xform xf{box.cx(), box.cy(), 1.f, 0.f};
@@ -1631,7 +1628,7 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
   if (preset.layout == ClockPresetLayout::Stacked) {
     float effDateH =
         (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex)
-            ? (preset.dateGapPx * u + inkH(out.dateLong))
+            ? (dateGap + inkH(out.dateLong))
             : 0.f;
     float timeStackH = std::max(0.f, box.h - effDateH);
     float lineGap = std::max(2.f * u, timeStackH - inkH(out.clockHour) - inkH(out.clockMin));
@@ -1651,15 +1648,15 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
     y += inkH(out.clockMin);
 
     if (effDateH > 0.f) {
-      y += preset.dateGapPx * u;
+      y += dateGap;
       blitTextRaised(pText_, out.dateLong, box.cx() - float(out.dateLong.w) * 0.5f,
                      y - texPad(out.dateLong), xf, dateFg, ac.colShadow, alpha, u, W, H);
     }
   } else if (preset.layout == ClockPresetLayout::EditorialSide && cfg.digital.showDate &&
              (out.dateWeekday.tex || out.dateShort.tex)) {
-    float sideGap = preset.dateGapPx * u;
-    float dividerW = std::max(1.f, 1.5f * u);
-    float sideLineGap = 5.f * u;
+    float sideGap = dateGap;
+    float dividerW = std::max(1.f, 1.25f * u);
+    float sideLineGap = 5.f * sizeMul * u;
     float sideColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
     float sideColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
     float totalW = inkW(out.clockTime) + sideGap + dividerW + sideGap + sideColW;
@@ -1696,7 +1693,7 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
                    y - texPad(out.clockTime), txf, fg, ac.colShadow, tAlpha, u, W, H);
     y += inkH(out.clockTime);
     if (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex) {
-      y += preset.dateGapPx * u;
+      y += dateGap;
       blitTextRaised(pText_, out.dateLong, box.cx() - float(out.dateLong.w) * 0.5f,
                      y - texPad(out.dateLong), xf, dateFg, ac.colShadow, alpha, u, W, H);
     }

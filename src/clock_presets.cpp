@@ -10,119 +10,108 @@ constexpr ClockPresetSpec kPresets[] = {
         "Stacked Bold",
         "Chunky two-line numerals with tight leading",
         ClockPresetLayout::Stacked,
-        "Google Sans Flex",
-        "Adwaita Sans",
-        800,
+        "Rubik",
+        "Nunito",
+        900,
         100,
-        45,
-        -0.03f,
-        114.f,
-        0.07f,
-        17.f,
-        13.f,
+        0,
+        0.00f,
+        112.f,
+        0.85f,
+        18.f,
+        18.f,
         1.00f,
+        "Sans",
     },
     {
         "tall_condensed",
         "Tall Condensed",
         "Dramatic narrow stacked display numerals",
         ClockPresetLayout::Stacked,
-        "Google Sans Flex",
-        "PT Sans Narrow",
-        650,
-        55,
+        "Barlow Condensed",
+        "Oswald",
+        700,
+        75,
         0,
-        -0.02f,
-        122.f,
-        0.06f,
+        0.00f,
+        132.f,
+        0.85f,
         17.f,
-        13.f,
-        1.06f,
-    },
-    {
-        "clean_horizontal",
-        "Clean Horizontal",
-        "Balanced single-line time with crisp spacing",
-        ClockPresetLayout::Horizontal,
-        "Google Sans Flex",
-        "Adwaita Sans",
-        450,
-        100,
-        0,
-        -0.01f,
-        86.f,
-        0.f,
-        17.f,
-        12.f,
-        1.00f,
+        18.f,
+        1.04f,
+        "Sans",
     },
     {
         "expressive_rounded",
         "Expressive Rounded",
-        "Playful soft heavy numerals",
-        ClockPresetLayout::Stacked,
-        "Google Sans Flex",
-        "Comfortaa",
-        750,
-        105,
+        "Playful heavy rounded horizontal numerals",
+        ClockPresetLayout::Horizontal,
+        "Fredoka",
+        "Quicksand",
+        700,
         100,
-        -0.01f,
-        106.f,
-        0.08f,
+        100,
+        0.00f,
+        92.f,
+        0.f,
         17.f,
-        13.f,
-        0.96f,
+        16.f,
+        0.98f,
+        "URW Gothic",
     },
     {
-        "editorial_side",
-        "Editorial Side",
-        "Compact time paired with side date column",
-        ClockPresetLayout::EditorialSide,
-        "Google Sans Flex",
-        "Noto Serif",
-        550,
-        90,
+        "editorial_serif",
+        "Editorial Serif",
+        "High-contrast display serif numerals",
+        ClockPresetLayout::Horizontal,
+        "Fraunces",
+        "Playfair Display",
+        700,
+        100,
         0,
         0.00f,
-        76.f,
-        0.f,
-        16.f,
-        14.f,
-        0.92f,
-    },
-    {
-        "minimal_thin",
-        "Minimal Thin",
-        "Airy lightweight modern horizontal numerals",
-        ClockPresetLayout::Horizontal,
-        "Google Sans Flex",
-        "Adwaita Sans",
-        250,
-        100,
-        20,
-        0.02f,
         88.f,
         0.f,
+        17.f,
         16.f,
-        12.f,
-        1.00f,
+        0.96f,
+        "Serif",
     },
     {
-        "wide_display",
-        "Wide Display",
-        "Bold extended horizontal statement numerals",
+        "clean_geometric",
+        "Clean Geometric",
+        "Crisp minimal time paired with a side date",
+        ClockPresetLayout::EditorialSide,
+        "Plus Jakarta Sans",
+        "Inter",
+        600,
+        100,
+        0,
+        0.00f,
+        86.f,
+        0.f,
+        17.f,
+        14.f,
+        0.94f,
+        "Sans",
+    },
+    {
+        "retro_mono",
+        "Retro Mono",
+        "Sharp tabular monospace numerals",
         ClockPresetLayout::Horizontal,
-        "Google Sans Flex",
-        "Montserrat",
-        750,
-        135,
-        25,
-        0.02f,
-        76.f,
+        "JetBrains Mono",
+        "Space Mono",
+        700,
+        100,
+        0,
+        0.00f,
+        84.f,
         0.f,
         16.f,
-        12.f,
-        0.88f,
+        16.f,
+        0.90f,
+        "Monospace",
     },
 };
 
@@ -133,10 +122,15 @@ const char *mapLegacyAlias(std::string_view id) {
     return "stacked_bold";
   if (id == "condensed" || id == "tall")
     return "tall_condensed";
-  if (id == "side")
-    return "editorial_side";
-  if (id == "compact")
-    return "clean_horizontal";
+  if (id == "side" || id == "compact" || id == "editorial_side" || id == "clean_horizontal" ||
+      id == "geometric")
+    return "clean_geometric";
+  if (id == "rounded" || id == "wide_display")
+    return "expressive_rounded";
+  if (id == "editorial" || id == "serif")
+    return "editorial_serif";
+  if (id == "mono" || id == "minimal" || id == "minimal_thin")
+    return "retro_mono";
   return nullptr;
 }
 
@@ -152,7 +146,7 @@ bool isKnownDigitalPresetId(std::string_view id) {
     if (id == p.id)
       return true;
   }
-  return false;
+  return mapLegacyAlias(id) != nullptr;
 }
 
 const ClockPresetSpec &digitalClockPresetById(std::string_view id) {
@@ -186,9 +180,9 @@ ClockSizePreset parseClockSizePreset(std::string_view sizeId) {
 float digitalSizeMultiplier(std::string_view sizeId) {
   switch (parseClockSizePreset(sizeId)) {
   case ClockSizePreset::Small:
-    return 0.82f;
+    return 0.78f;
   case ClockSizePreset::Large:
-    return 1.18f;
+    return 1.28f;
   case ClockSizePreset::Medium:
   default:
     return 1.00f;

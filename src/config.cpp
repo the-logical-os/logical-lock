@@ -100,11 +100,10 @@ void applyDigitalJson(const Json *dg, LockConfig &c, std::string_view legacyStyl
       hasPreset = true;
     }
     if (!hasPreset) {
-      if (legacyStyle == "stacked" || legacyStyle == "stacked_bold" || legacyStyle == "side" ||
-          legacyStyle == "compact" || legacyStyle == "tall" || legacyStyle == "condensed") {
+      if (!legacyStyle.empty() && isKnownDigitalPresetId(legacyStyle)) {
         c.digital.preset = digitalClockPresetById(legacyStyle).id;
       } else if (const Json *vert = dg->find("vertical"); vert && vert->type == Json::Bool) {
-        c.digital.preset = vert->b ? "stacked_bold" : "clean_horizontal";
+        c.digital.preset = vert->b ? "stacked_bold" : "clean_geometric";
       }
     }
     if (const Json *sz = dg->find("size"); sz && sz->type == Json::Str) {
@@ -127,8 +126,7 @@ void applyDigitalJson(const Json *dg, LockConfig &c, std::string_view legacyStyl
       if (!cleaned.empty())
         c.clockFont = cleaned;
     }
-  } else if (legacyStyle == "stacked" || legacyStyle == "stacked_bold" || legacyStyle == "side" ||
-             legacyStyle == "compact" || legacyStyle == "tall" || legacyStyle == "condensed") {
+  } else if (!legacyStyle.empty() && isKnownDigitalPresetId(legacyStyle)) {
     c.digital.preset = digitalClockPresetById(legacyStyle).id;
   }
 }
@@ -204,8 +202,7 @@ void applyLockJson(const Json &j, LockConfig &c) {
   std::string st = j.str("clock.style", "");
   if (st == "cookie" || st == "expressive_dial")
     c.clockStyle = ClockStyle::Cookie;
-  else if (st == "digital" || st == "stacked" || st == "stacked_bold" || st == "side" ||
-           st == "compact" || st == "tall" || st == "condensed")
+  else if (st == "digital" || isKnownDigitalPresetId(st))
     c.clockStyle = ClockStyle::Digital;
 
   if (j.path("clock.centerClock"))

@@ -161,9 +161,9 @@ int main(int argc, char **argv) {
   // Idle initially (no wakeup requested)
   CHECK(inst.vtable.nextWakeupMs(inst.userdata, nowMs) == std::numeric_limits<uint64_t>::max());
 
-  // Click second preset tile ("tall_condensed"): row starts at y=64, 7 tiles centered in 668px
-  // tileW=74, gap=12 => total=7*74+6*12=590 => startX=16+(668-590)/2=55 => tile[1] center=(178, 101)
-  click(inst, 178.0, 101.0, nowMs);
+  // Click second preset tile ("tall_condensed"): row starts at y=64, 6 tiles centered in 668px
+  // tileW=74, gap=12 => total=6*74+5*12=504 => startX=16+(668-504)/2=98 => tile[1] center=(221, 101)
+  click(inst, 221.0, 101.0, nowMs);
   CHECK(mh.lastCursor == LSET_CURSOR_POINTER);
   CHECK(mh.writeCount == 1);
   CHECK(mh.notifyCount == 1);

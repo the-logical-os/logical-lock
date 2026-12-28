@@ -142,11 +142,10 @@
           "options": [
             { "label": "Stacked Bold", "value": "stacked_bold" },
             { "label": "Tall Condensed", "value": "tall_condensed" },
-            { "label": "Clean Horizontal", "value": "clean_horizontal" },
             { "label": "Expressive Rounded", "value": "expressive_rounded" },
-            { "label": "Editorial Side", "value": "editorial_side" },
-            { "label": "Minimal Thin", "value": "minimal_thin" },
-            { "label": "Wide Display", "value": "wide_display" }
+            { "label": "Editorial Serif", "value": "editorial_serif" },
+            { "label": "Clean Geometric", "value": "clean_geometric" },
+            { "label": "Retro Mono", "value": "retro_mono" }
           ]
         },
         {

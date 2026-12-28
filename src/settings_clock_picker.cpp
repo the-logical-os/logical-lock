@@ -94,6 +94,12 @@ std::string resolvePreviewFont(const ClockPresetSpec &p) {
     return p.preferredFont;
   if (p.fallbackFont && hasInstalledFont(p.fallbackFont))
     return p.fallbackFont;
+  if (p.genericFallback) {
+    std::string generic = p.genericFallback;
+    if (generic == "Sans" || generic == "Serif" || generic == "Monospace" ||
+        hasInstalledFont(generic))
+      return generic;
+  }
   return "Sans";
 }
 
@@ -107,8 +113,9 @@ cairo_font_options_t *makeFontOptions() {
   return fo;
 }
 
-PangoLayout *makePreviewLayout(cairo_t *cr, const std::string &text, const ClockPresetSpec &preset,
-                               const std::string &fontFamily, double px) {
+PangoLayout *makePreviewTextLayout(cairo_t *cr, const std::string &text,
+                                   const std::string &fontFamily, double px, int weight, int width,
+                                   int roundness, float letterSpacingEm) {
   PangoLayout *layout = pango_cairo_create_layout(cr);
   if (!layout)
     return nullptr;
@@ -120,14 +127,15 @@ PangoLayout *makePreviewLayout(cairo_t *cr, const std::string &text, const Clock
     }
     pango_layout_context_changed(layout);
   }
+  int wt = std::clamp(weight, 100, 900);
   PangoFontDescription *fd = pango_font_description_from_string(fontFamily.c_str());
   pango_font_description_set_absolute_size(fd, px * PANGO_SCALE);
-  pango_font_description_set_weight(fd, static_cast<PangoWeight>(std::clamp(preset.weight, 100, 900)));
-  std::string vars = "wght=" + std::to_string(std::clamp(preset.weight, 100, 900));
-  if (preset.width > 0)
-    vars += ",wdth=" + std::to_string(std::clamp(preset.width, 25, 250));
-  if (preset.roundness >= 0)
-    vars += ",ROND=" + std::to_string(std::clamp(preset.roundness, 0, 100));
+  pango_font_description_set_weight(fd, static_cast<PangoWeight>(wt));
+  std::string vars = "wght=" + std::to_string(wt);
+  if (width > 0)
+    vars += ",wdth=" + std::to_string(std::clamp(width, 25, 250));
+  if (roundness >= 0)
+    vars += ",ROND=" + std::to_string(std::clamp(roundness, 0, 100));
   pango_font_description_set_variations(fd, vars.c_str());
   pango_layout_set_font_description(layout, fd);
   pango_font_description_free(fd);
@@ -135,9 +143,9 @@ PangoLayout *makePreviewLayout(cairo_t *cr, const std::string &text, const Clock
   pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
   pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
 
-  if (std::fabs(preset.letterSpacingEm) > 1e-4f) {
+  if (std::fabs(letterSpacingEm) > 1e-4f) {
     PangoAttrList *al = pango_attr_list_new();
-    int ls = int(std::round(double(preset.letterSpacingEm) * px * double(PANGO_SCALE)));
+    int ls = int(std::round(double(letterSpacingEm) * px * double(PANGO_SCALE)));
     PangoAttribute *attr = pango_attr_letter_spacing_new(ls);
     attr->start_index = 0;
     attr->end_index = PANGO_ATTR_INDEX_TO_TEXT_END;
@@ -146,6 +154,12 @@ PangoLayout *makePreviewLayout(cairo_t *cr, const std::string &text, const Clock
     pango_attr_list_unref(al);
   }
   return layout;
+}
+
+PangoLayout *makePreviewLayout(cairo_t *cr, const std::string &text, const ClockPresetSpec &preset,
+                               const std::string &fontFamily, double px) {
+  return makePreviewTextLayout(cr, text, fontFamily, px, preset.weight, preset.width,
+                               preset.roundness, preset.letterSpacingEm);
 }
 
 void getInkBounds(PangoLayout *layout, double &x0, double &y0, double &w, double &h) {
@@ -175,77 +189,138 @@ void drawPresetPreview(cairo_t *cr, const lui::Rect &tile, const ClockPresetSpec
     cairo_set_font_options(cr, fo);
     cairo_font_options_destroy(fo);
   }
-  lui::setColor(cr, fg);
 
   const double cx = tile.x + tile.w * 0.5;
   const double cy = tile.y + tile.h * 0.5;
   const double scale = double(preset.previewScale);
+  const double maxW = tile.w - 10.0;
+  const double datePx = 5.4 * scale;
+
+  auto drawDateCentered = [&](PangoLayout *layout, double centerX, double topY) {
+    if (!layout)
+      return 0.0;
+    double x, y, w, h;
+    getInkBounds(layout, x, y, w, h);
+    lui::setColor(cr, fg.withAlpha(0.72));
+    cairo_move_to(cr, centerX - w * 0.5 - x, topY - y);
+    pango_cairo_show_layout(cr, layout);
+    return h;
+  };
 
   if (preset.layout == ClockPresetLayout::Stacked) {
-    const double px = 22.0 * scale;
-    const double lineGap = 3.0;
+    const double px = 21.5 * scale;
     PangoLayout *lh = makePreviewLayout(cr, "09", preset, fontFamily, px);
     PangoLayout *lm = makePreviewLayout(cr, "30", preset, fontFamily, px);
-    if (lh && lm) {
-      double hx, hy, hw, hh, mx, my, mw, mh;
+    PangoLayout *ld =
+        makePreviewTextLayout(cr, "Tue, Dec 29", fontFamily, datePx, 500, 100, 0, 0.f);
+    if (lh && lm && ld) {
+      double hx, hy, hw, hh, mx, my, mw, mh, dx, dy, dw, dh;
       getInkBounds(lh, hx, hy, hw, hh);
       getInkBounds(lm, mx, my, mw, mh);
-      double totalH = hh + lineGap + mh;
-      double topY = cy - totalH * 0.5;
+      getInkBounds(ld, dx, dy, dw, dh);
+      const double gap = std::max(1.0, px * double(preset.lineGapRatio) - 0.5 * (hh + mh));
+      const double dateGap = 4.0;
+      const double totalH = hh + gap + mh + dateGap + dh;
+      const double topY = cy - totalH * 0.5;
 
+      lui::setColor(cr, fg);
       cairo_move_to(cr, cx - hw * 0.5 - hx, topY - hy);
       pango_cairo_show_layout(cr, lh);
 
-      cairo_move_to(cr, cx - mw * 0.5 - mx, topY + hh + lineGap - my);
+      cairo_move_to(cr, cx - mw * 0.5 - mx, topY + hh + gap - my);
       pango_cairo_show_layout(cr, lm);
+
+      drawDateCentered(ld, cx, topY + hh + gap + mh + dateGap);
     }
     if (lh)
       g_object_unref(lh);
     if (lm)
       g_object_unref(lm);
+    if (ld)
+      g_object_unref(ld);
   } else if (preset.layout == ClockPresetLayout::EditorialSide) {
-    const double px = 16.5 * scale;
+    double px = 13.2 * scale;
     PangoLayout *lt = makePreviewLayout(cr, "09:30", preset, fontFamily, px);
-    if (lt) {
-      double tx, ty, tw, th;
+    PangoLayout *lw =
+        makePreviewTextLayout(cr, "Tue,", fontFamily, datePx, 650, 100, 0, 0.f);
+    PangoLayout *ls =
+        makePreviewTextLayout(cr, "Dec 29", fontFamily, datePx, 500, 100, 0, 0.f);
+    if (lt && lw && ls) {
+      double tx, ty, tw, th, wx, wy, ww, wh, sx, sy, sw, sh;
       getInkBounds(lt, tx, ty, tw, th);
-      const double gap = 3.5;
+      getInkBounds(lw, wx, wy, ww, wh);
+      getInkBounds(ls, sx, sy, sw, sh);
+      const double gap = 3.0;
       const double divW = 1.2;
-      const double barW = 11.0;
-      const double totalW = std::min(tile.w - 10.0, tw + gap + divW + gap + barW);
+      const double sideW = std::max(ww, sw);
+      double totalW = tw + gap + divW + gap + sideW;
+      if (totalW > maxW && totalW > 1.0) {
+        g_object_unref(lt);
+        lt = makePreviewLayout(cr, "09:30", preset, fontFamily, px * (maxW / totalW));
+        if (lt) {
+          getInkBounds(lt, tx, ty, tw, th);
+          totalW = std::min(maxW, tw + gap + divW + gap + sideW);
+        }
+      }
+      const double sideH = wh + 1.4 + sh;
       const double startX = cx - totalW * 0.5;
 
-      cairo_move_to(cr, startX - tx, cy - th * 0.5 - ty);
-      pango_cairo_show_layout(cr, lt);
+      if (lt) {
+        lui::setColor(cr, fg);
+        cairo_move_to(cr, startX - tx, cy - th * 0.5 - ty);
+        pango_cairo_show_layout(cr, lt);
+      }
 
       const double divX = startX + tw + gap;
-      const double divH = std::max(13.0, th * 0.92);
-      lui::drawRoundedRect(cr, divX, cy - divH * 0.5, divW, divH, 0.6, fg.withAlpha(0.5));
+      const double divH = std::max(12.0, std::min(th, sideH));
+      lui::drawRoundedRect(cr, divX, cy - divH * 0.5, divW, divH, divW * 0.5,
+                           fg.withAlpha(0.45));
 
-      const double barX = divX + divW + gap;
-      lui::drawRoundedRect(cr, barX, cy - 4.0, barW, 2.8, 1.4, fg.withAlpha(0.85));
-      lui::drawRoundedRect(cr, barX, cy + 1.4, barW * 0.72, 2.4, 1.2, fg.withAlpha(0.55));
-      g_object_unref(lt);
+      const double sideX = divX + divW + gap;
+      const double sideTop = cy - sideH * 0.5;
+      lui::setColor(cr, fg);
+      cairo_move_to(cr, sideX - wx, sideTop - wy);
+      pango_cairo_show_layout(cr, lw);
+
+      lui::setColor(cr, fg.withAlpha(0.76));
+      cairo_move_to(cr, sideX - sx, sideTop + wh + 1.4 - sy);
+      pango_cairo_show_layout(cr, ls);
     }
+    if (lt)
+      g_object_unref(lt);
+    if (lw)
+      g_object_unref(lw);
+    if (ls)
+      g_object_unref(ls);
   } else {
     const double px = 18.5 * scale;
     PangoLayout *lt = makePreviewLayout(cr, "09:30", preset, fontFamily, px);
-    if (lt) {
-      double tx, ty, tw, th;
+    PangoLayout *ld =
+        makePreviewTextLayout(cr, "Tue, Dec 29", fontFamily, datePx, 500, 100, 0, 0.f);
+    if (lt && ld) {
+      double tx, ty, tw, th, dx, dy, dw, dh;
       getInkBounds(lt, tx, ty, tw, th);
-      const double maxW = tile.w - 12.0;
       if (tw > maxW && tw > 1.0) {
         g_object_unref(lt);
         lt = makePreviewLayout(cr, "09:30", preset, fontFamily, px * (maxW / tw));
         if (lt)
           getInkBounds(lt, tx, ty, tw, th);
       }
+      getInkBounds(ld, dx, dy, dw, dh);
+      const double dateGap = 3.5;
+      const double totalH = th + dateGap + dh;
+      const double topY = cy - totalH * 0.5;
       if (lt) {
-        cairo_move_to(cr, cx - tw * 0.5 - tx, cy - th * 0.5 - ty);
+        lui::setColor(cr, fg);
+        cairo_move_to(cr, cx - tw * 0.5 - tx, topY - ty);
         pango_cairo_show_layout(cr, lt);
-        g_object_unref(lt);
+        drawDateCentered(ld, cx, topY + th + dateGap);
       }
     }
+    if (lt)
+      g_object_unref(lt);
+    if (ld)
+      g_object_unref(ld);
   }
   cairo_restore(cr);
 }
@@ -809,7 +884,7 @@ private:
       else if (const Json *tp = doc.path("clock.preset"); tp && tp->type == Json::Str)
         nextPreset = llock::digitalClockPresetById(tp->s).id;
       else if (const Json *v = doc.path("clock.digital.vertical"); v && v->type == Json::Bool)
-        nextPreset = v->b ? "stacked_bold" : "clean_horizontal";
+        nextPreset = v->b ? "stacked_bold" : "clean_geometric";
 
       if (const Json *cr = doc.path("clock.digital.colorRole"); cr && cr->type == Json::Str)
         colorRole_ = llock::normalizeClockColorRole(cr->s);

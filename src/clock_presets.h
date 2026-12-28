@@ -22,10 +22,11 @@ struct ClockPresetSpec {
   int roundness;         // ROND axis (0..100)
   float letterSpacingEm; // tracking in em
   float basePx;          // logical px at Medium size & u=1.0
-  float lineGapRatio;    // stacked ink-to-ink vertical gap as fraction of fontPx
+  float lineGapRatio;    // stacked leading: baseline-to-baseline advance as fraction of fontPx
   float datePx;          // logical date px at u=1.0
   float dateGapPx;       // positive ink-to-ink gap between clock & date at u=1.0
   float previewScale;    // multiplier for miniature tile preview inside picker
+  const char *genericFallback = "Sans"; // used when preferred & fallback are not installed
 };
 
 inline constexpr const char *kDefaultDigitalPresetId = "stacked_bold";

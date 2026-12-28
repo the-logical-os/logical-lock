@@ -1191,8 +1191,8 @@ FrameInfo App::makeFrameInfo() {
   if (!cfg_.hour24)
     strftime(ampm, sizeof ampm, "%p", &lt);
   strftime(longDate, sizeof longDate, "%A, %d/%m", &lt);
-  strftime(weekday, sizeof weekday, "%A", &lt);
-  strftime(shortDate, sizeof shortDate, "%d %b", &lt);
+  strftime(weekday, sizeof weekday, "%a,", &lt);
+  strftime(shortDate, sizeof shortDate, "%b %d", &lt);
   std::snprintf(dayNum, sizeof dayNum, "%d", safeDay);
   std::snprintf(monthNum, sizeof monthNum, "%02d", safeMon);
   std::snprintf(rectDay, sizeof rectDay, "%02d", safeDay);
@@ -1419,7 +1419,7 @@ int App::runSelfCheck() {
       float uLog = responsiveUnit(md.w, md.h);
       float uDev = uLog * md.s;
       float cookiePx = 230.f * uDev;
-      float horizPx = digitalClockPresetById("clean_horizontal").basePx * uDev;
+      float horizPx = digitalClockPresetById("clean_geometric").basePx * uDev;
       float stackPx = digitalClockPresetById("stacked_bold").basePx * uDev;
       float datePx = digitalClockPresetById("stacked_bold").datePx * uDev;
       float notifW = std::clamp(0.22f * lm.W, 240.f * uDev, 340.f * uDev);
@@ -1447,7 +1447,8 @@ int App::runSelfCheck() {
   bool presetsOk = true;
   for (size_t i = 0; i < presetCount; ++i) {
     const ClockPresetSpec &pr = presets[i];
-    std::string fam = resolveFontFamily(pr.preferredFont, pr.fallbackFont);
+    std::string fam =
+        resolveFontFamily(pr.preferredFont, pr.fallbackFont, pr.genericFallback);
     for (const char *sz : sizes) {
       float mul = digitalSizeMultiplier(sz);
       for (const auto &vp : viewports) {
@@ -1476,14 +1477,14 @@ int App::runSelfCheck() {
           measuredW = float(bt.inkW);
           if (pr.layout == ClockPresetLayout::EditorialSide) {
             FontSpec wf;
-            wf.family = cfg_.fontExpressive;
-            wf.px = std::max(10.f, pr.datePx * uVp);
+            wf.family = fam;
+            wf.px = std::max(10.f, pr.datePx * mul * uVp);
             wf.weight = 600;
             wf.variable = false;
             wf.padding = 3;
-            TextBitmap bw = rasterizeText("Monday", wf);
+            TextBitmap bw = rasterizeText("Tue,", wf);
             nonEmpty = nonEmpty && !bw.empty();
-            measuredW += pr.dateGapPx * uVp * 2.f + 1.5f * uVp + float(bw.inkW);
+            measuredW += pr.dateGapPx * mul * uVp * 2.f + 1.25f * uVp + float(bw.inkW);
           }
         }
         // Renderer applies the same 0.86*W anti-clipping clamp.

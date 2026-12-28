@@ -151,11 +151,16 @@ static void testJsonAndConfig() {
   CHECK(cfg.veilOpacity == 0.9f);
   CHECK(cfg.idleTimeoutSec == 2.0);
 
-  // All 7 curated digital clock presets parse cleanly
+  // Exactly 6 curated digital clock presets parse cleanly
   size_t presetCount = 0;
   const ClockPresetSpec *presets = digitalClockPresets(presetCount);
-  CHECK(presetCount == 7);
+  CHECK(presetCount == 6);
+  const char *expectedPresetIds[6] = {"stacked_bold",  "tall_condensed", "expressive_rounded",
+                                      "editorial_serif", "clean_geometric", "retro_mono"};
   for (size_t i = 0; i < presetCount; ++i) {
+    CHECK(std::string(presets[i].id) == expectedPresetIds[i]);
+    CHECK(presets[i].preferredFont && presets[i].preferredFont[0] != '\0');
+    CHECK(presets[i].fallbackFont && presets[i].fallbackFont[0] != '\0');
     LockConfig pc;
     std::string json = std::string(R"({"clock":{"style":"digital","digital":{"preset":")") +
                        presets[i].id +
@@ -168,15 +173,34 @@ static void testJsonAndConfig() {
     CHECK(!pc.digital.showDate);
     CHECK(!pc.digital.animateChange);
   }
+  CHECK(std::string(digitalClockPresetById("stacked_bold").preferredFont) == "Rubik");
+  CHECK(std::string(digitalClockPresetById("stacked_bold").fallbackFont) == "Nunito");
+  CHECK(digitalClockPresetById("stacked_bold").lineGapRatio >= 0.82f &&
+        digitalClockPresetById("stacked_bold").lineGapRatio <= 0.88f);
+  CHECK(std::string(digitalClockPresetById("tall_condensed").preferredFont) == "Barlow Condensed");
+  CHECK(std::string(digitalClockPresetById("expressive_rounded").preferredFont) == "Fredoka");
+  CHECK(digitalClockPresetById("expressive_rounded").layout == ClockPresetLayout::Horizontal);
+  CHECK(std::string(digitalClockPresetById("editorial_serif").preferredFont) == "Fraunces");
+  CHECK(std::string(digitalClockPresetById("clean_geometric").preferredFont) ==
+        "Plus Jakarta Sans");
+  CHECK(digitalClockPresetById("clean_geometric").layout == ClockPresetLayout::EditorialSide);
+  CHECK(std::string(digitalClockPresetById("retro_mono").preferredFont) == "JetBrains Mono");
+  CHECK(std::fabs(digitalSizeMultiplier("small") - 0.78f) < 1e-5f);
+  CHECK(std::fabs(digitalSizeMultiplier("medium") - 1.00f) < 1e-5f);
+  CHECK(std::fabs(digitalSizeMultiplier("large") - 1.28f) < 1e-5f);
   CHECK(digitalClockPresetById("bogus_id").id == std::string(kDefaultDigitalPresetId));
   CHECK(digitalClockPresetById("condensed").id == std::string("tall_condensed"));
-  CHECK(digitalClockPresetById("side").id == std::string("editorial_side"));
+  CHECK(digitalClockPresetById("side").id == std::string("clean_geometric"));
+  CHECK(digitalClockPresetById("editorial_side").id == std::string("clean_geometric"));
+  CHECK(digitalClockPresetById("clean_horizontal").id == std::string("clean_geometric"));
+  CHECK(digitalClockPresetById("minimal_thin").id == std::string("retro_mono"));
+  CHECK(digitalClockPresetById("wide_display").id == std::string("expressive_rounded"));
 
   // Legacy lock.json without clock.digital.preset migrates gracefully
   {
     LockConfig leg;
     CHECK(parseConfigJson(R"({"clock":{"style":"digital","digital":{"vertical":false,"font":{"size":60}}}})", leg));
-    CHECK(leg.digital.preset == "clean_horizontal");
+    CHECK(leg.digital.preset == "clean_geometric");
     CHECK(leg.digital.size == "small");
 
     LockConfig leg2;
