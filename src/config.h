@@ -120,7 +120,6 @@ struct DigitalConfig {
 struct LockConfig {
   ClockStyle clockStyle = ClockStyle::Cookie;
   bool centerClock = true;
-  bool showLockedText = true;
   bool hour24 = true;
   bool secondPrecision = false;
   std::string timeFormat = "hh:mm";

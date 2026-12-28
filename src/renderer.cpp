@@ -704,7 +704,7 @@ void OutputGL::destroy() {
 
   for (TextTex *t :
        {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dateWeekday, &dateShort,
-        &dayBubble, &monthBubble, &rectDate, &quoteIcon, &quoteText, &lockIcon, &lockText,
+        &dayBubble, &monthBubble, &rectDate, &quoteIcon, &quoteText,
         &userIcon, &userText, &kbIcon, &kbText, &capsBadge, &fpIcon, &placeholderText,
         &confirmIcon, &batIcon, &batText, &sleepIcon, &powerIcon, &rebootIcon, &notifFallback,
         &notifMore}) {
@@ -1288,20 +1288,6 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
       clockW = std::max(clockW, quoteW);
   }
 
-  float statusW = 0.f, statusH = 0.f;
-  if (cfg.showLockedText) {
-    updateSymbol(out.lockIcon, "lock", 20.f * u, false);
-    FontSpec sf;
-    sf.family = cfg.fontExpressive;
-    sf.px = std::max(10.f * scale, 16.f * u);
-    sf.weight = 400;
-    sf.variable = false;
-    sf.padding = 2;
-    updateText(out.lockText, "Locked", sf);
-    statusW = inkW(out.lockIcon) + inkW(out.lockText) + 4.f * u + 12.f * u;
-    statusH = std::max(inkH(out.lockIcon), inkH(out.lockText)) + 10.f * u;
-  }
-
   LockMetrics lm;
   lm.W = float(W);
   lm.H = float(H);
@@ -1316,8 +1302,6 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   lm.clockH = std::max(1.f, clockH);
   lm.quoteW = quoteW;
   lm.quoteH = quoteH;
-  lm.statusRowW = statusW;
-  lm.statusRowH = statusH;
 
   LockLayout L = makeLockLayout(lm, cfg, S.shakeX() * u);
   // If narrow screen shrank uBar, rescale toolbar text proportionally so proportions stay exact.
@@ -1391,25 +1375,6 @@ void Renderer::drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceCol
     }
   }
 
-  // StatusRow ("Locked" badge) matching ClockWidget.qml lines 76-166
-  if (cfg.showLockedText && L.clock.statusRowBox.valid()) {
-    const Box &sb = L.clock.statusRowBox;
-    const bool isCookie = (cfg.clockStyle == ClockStyle::Cookie);
-    if (isCookie) {
-      drawRRect(W, H, sb.cx(), sb.cy(), sb.w * 0.5f, sb.h * 0.5f, 12.f * u,
-                ac.colSecondaryContainer, ac.colShadow, 1.f * u, 9.f * u, 1.f * u, {0, 0, 0, 0},
-                0.f, alpha);
-    }
-    Rgba fg = isCookie ? ac.colOnSecondaryContainer : ac.colOnLayer0;
-    float contentW = inkW(out.lockIcon) + inkW(out.lockText) + 4.f * u;
-    float startX = sb.cx() - contentW * 0.5f;
-    Xform xf{sb.cx(), sb.cy(), 1.f, 0.f};
-    blitTextRaised(pText_, out.lockIcon, startX - texPad(out.lockIcon),
-                   sb.cy() - float(out.lockIcon.h) * 0.5f, xf, fg, ac.colShadow, alpha, u, W, H);
-    blitTextRaised(pText_, out.lockText,
-                   startX + inkW(out.lockIcon) + 4.f * u - texPad(out.lockText),
-                   sb.cy() - float(out.lockText.h) * 0.5f, xf, fg, ac.colShadow, alpha, u, W, H);
-  }
 }
 
 void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,

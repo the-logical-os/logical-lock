@@ -28,7 +28,6 @@ struct DockButtonBox {
 struct ClockLayout {
   Box clockBox;
   Box quoteBox;
-  Box statusRowBox;
 };
 
 struct LockLayout {
@@ -68,8 +67,6 @@ struct LockMetrics {
   float clockH = 0;
   float quoteW = 0;
   float quoteH = 0;
-  float statusRowW = 0;
-  float statusRowH = 0;
 };
 
 // Reference 1920x1080 -> 1.0, safely clamped for 640x480 .. 5120x1440 & portrait.

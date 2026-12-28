@@ -210,7 +210,6 @@ void applyLockJson(const Json &j, LockConfig &c) {
   else if (j.path("clock.center"))
     c.centerClock = j.boolean("clock.center", c.centerClock);
 
-  c.showLockedText = j.boolean("clock.showLockedText", c.showLockedText);
   c.hour24 = j.boolean("clock.hour24", c.hour24);
   c.secondPrecision = j.boolean("clock.secondPrecision", c.secondPrecision);
 

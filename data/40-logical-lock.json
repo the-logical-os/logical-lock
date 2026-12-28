@@ -36,7 +36,6 @@
           ]
         },
         { "type": "toggle", "key": "clock.centerClock", "label": "Center clock", "icon": "center_focus_weak", "default": true },
-        { "type": "toggle", "key": "clock.showLockedText", "label": "Show \"Locked\" badge", "icon": "lock", "default": true },
         { "type": "toggle", "key": "clock.hour24", "label": "24-hour time", "icon": "schedule", "default": true },
         { "type": "toggle", "key": "clock.secondPrecision", "label": "Show seconds", "icon": "timer", "default": false },
         {

@@ -81,7 +81,6 @@ struct OutputGL {
   TextTex bigNum[4];
   TextTex borderChar[kMaxBorderChars];
   TextTex quoteIcon, quoteText;
-  TextTex lockIcon, lockText;
 
   // Toolbar textures
   TextTex userIcon, userText;

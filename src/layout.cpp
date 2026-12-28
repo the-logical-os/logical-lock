@@ -201,15 +201,11 @@ LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float sha
   const float clkH = m.clockH > 0.f ? safePos(m.clockH) : defaultClockSz * (cfg.clockStyle == ClockStyle::Cookie ? 1.f : 0.72f);
   const float qW = safePos(m.quoteW);
   const float qH = safePos(m.quoteH);
-  const float sW = safePos(m.statusRowW);
-  const float sH = safePos(m.statusRowH);
   const float colGap = 10.f * u;
 
   float totalH = clkH;
   if (qH > 0.f)
     totalH += colGap + qH;
-  if (sH > 0.f)
-    totalH += colGap + sH;
 
   float topY = cfg.centerClock ? (m.H - totalH) * 0.5f : (m.H * 0.25f);
   float maxBottom = std::max(12.f * u, L.mainIsland.y - 16.f * u);
@@ -224,10 +220,6 @@ LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float sha
     curY += colGap;
     L.clock.quoteBox = {m.W * 0.5f - qW * 0.5f, curY, qW, qH};
     curY += qH;
-  }
-  if (sH > 0.f) {
-    curY += colGap;
-    L.clock.statusRowBox = {m.W * 0.5f - sW * 0.5f, curY, sW, sH};
   }
 
   return L;
