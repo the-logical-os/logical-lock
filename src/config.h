@@ -142,7 +142,7 @@ struct LockConfig {
 
   // Blur / Background (mirrors Config.options.lock.blur + Background.qml veil)
   bool blurEnable = true;
-  float blurRadius = 100.f;            // 0..100
+  float blurRadius = 100.f;            // fixed tuned Dual-Kawase intensity (legacy field)
   float extraZoom = 1.10f;             // 1.0..1.5
   float veilOpacity = 0.30f;           // transparentize(colLayer0, 0.7) -> 0.30 alpha
   bool extraBackgroundTint = true;

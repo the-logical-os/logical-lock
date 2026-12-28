@@ -71,7 +71,8 @@ std::string allowStr(const std::string &val, std::initializer_list<const char *>
 
 void syncAliases(LockConfig &c) {
   c.morphShapes = c.materialShapeChars;
-  c.backgroundBlur = c.blurEnable ? std::clamp(c.blurRadius / 100.f, 0.f, 1.f) : 0.f;
+  c.blurRadius = 100.f; // single tuned blur radius; legacy per-config radius is ignored
+  c.backgroundBlur = c.blurEnable ? 1.f : 0.f;
   c.backgroundScrim = std::clamp(c.veilOpacity, 0.f, 0.9f);
   c.digital.preset = digitalClockPresetById(c.digital.preset).id;
   c.digital.size = normalizeDigitalSize(c.digital.size);
@@ -267,12 +268,11 @@ void applyLockJson(const Json &j, LockConfig &c) {
   if (const Json *bl = j.path("background.blur")) {
     if (bl->type == Json::Obj) {
       c.blurEnable = bl->boolean("enable", c.blurEnable);
-      c.blurRadius = float(std::clamp(bl->num("radius", c.blurRadius), 0.0, 100.0));
+      // Radius is intentionally fixed to one tuned value; ignore legacy "radius".
       c.extraZoom = float(std::clamp(bl->num("extraZoom", c.extraZoom), 1.0, 1.5));
     } else if (bl->type == Json::Num && std::isfinite(bl->n)) {
       float v = std::clamp(float(bl->n), 0.f, 1.f);
       c.blurEnable = v > 0.f;
-      c.blurRadius = v * 100.f;
     }
   }
   if (const Json *vo = j.path("background.veilOpacity"); vo && vo->type == Json::Num)

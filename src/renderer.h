@@ -119,7 +119,7 @@ public:
 private:
   void destroyGLObjects();
   void uploadWallpaper();
-  void buildBlur(OutputGL &out, int W, int H, float scale, float blurRadius);
+  void buildBlur(OutputGL &out, int W, int H, float scale);
   void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip,
                 float rotRad = 0.f);
   void drawRRect(int W, int H, float cx, float cy, float hw, float hh, float r, Rgba fill,

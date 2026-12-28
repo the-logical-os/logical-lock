@@ -540,7 +540,7 @@ double Scene::nextDeadline() const {
 float Scene::blurAmount() const {
   if (!cfg_.blurEnable)
     return 0.f;
-  return std::clamp(cfg_.blurRadius / 100.f, 0.f, 1.f) * std::clamp(blurT_.val, 0.f, 1.f);
+  return std::clamp(blurT_.val, 0.f, 1.f);
 }
 
 float Scene::scrimAlpha() const {

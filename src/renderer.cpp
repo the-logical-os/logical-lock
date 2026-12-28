@@ -900,7 +900,8 @@ void Renderer::drawQuad(GLuint prog, float x, float y, float w, float h, int W, 
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-void Renderer::buildBlur(OutputGL &out, int W, int H, float scale, float blurRadius) {
+void Renderer::buildBlur(OutputGL &out, int W, int H, float scale) {
+  constexpr float kBlurRadius = 100.f;
   for (auto &l : out.lvl)
     l.destroy();
   out.levels = 0;
@@ -910,7 +911,7 @@ void Renderer::buildBlur(OutputGL &out, int W, int H, float scale, float blurRad
   if (!out.lvl[0].create(std::max(1, bw), std::max(1, bh))) {
     out.sizeW = W;
     out.sizeH = H;
-    out.blurRadiusBuilt = blurRadius;
+    out.blurRadiusBuilt = kBlurRadius;
     out.blurGeneration = wallGen_;
     return;
   }
@@ -921,15 +922,14 @@ void Renderer::buildBlur(OutputGL &out, int W, int H, float scale, float blurRad
       out.levels = 0;
       out.sizeW = W;
       out.sizeH = H;
-      out.blurRadiusBuilt = blurRadius;
+      out.blurRadiusBuilt = kBlurRadius;
       out.blurGeneration = wallGen_;
       return;
     }
   }
   out.levels = levels;
 
-  const float rNorm = std::clamp(blurRadius / 100.f, 0.f, 1.f);
-  const float offset = 0.6f + 1.0f * rNorm; // 1.6 at radius 100 -> lush Gaussian match
+  const float offset = 0.6f + 1.0f * (kBlurRadius / 100.f); // 1.6 -> lush Gaussian match
 
   glDisable(GL_BLEND);
   float cx = 1.f, cy = 1.f;
@@ -970,7 +970,7 @@ void Renderer::buildBlur(OutputGL &out, int W, int H, float scale, float blurRad
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   out.sizeW = W;
   out.sizeH = H;
-  out.blurRadiusBuilt = blurRadius;
+  out.blurRadiusBuilt = kBlurRadius;
   out.blurGeneration = wallGen_;
 }
 
@@ -1069,8 +1069,8 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
   if (hasWall && cfg.blurEnable &&
       (out.sizeW != W || out.sizeH != H || out.blurGeneration != wallGen_ ||
-       std::fabs(out.blurRadiusBuilt - cfg.blurRadius) > 0.5f)) {
-    buildBlur(out, W, H, scale, cfg.blurRadius);
+       std::fabs(out.blurRadiusBuilt - 100.f) > 0.5f)) {
+    buildBlur(out, W, H, scale);
   }
   if (!hasWall && wallTex_ != 0 && wallW_ == 0) {
     glDeleteTextures(1, &wallTex_);

@@ -185,8 +185,7 @@
       "priority": 20,
       "config": "lock",
       "items": [
-        { "type": "toggle", "key": "background.blur.enable", "label": "Blur wallpaper when locked", "icon": "blur_on", "default": true },
-        { "type": "slider", "key": "background.blur.radius", "label": "Blur radius", "icon": "blur_on", "min": 0, "max": 100, "step": 1, "integer": true, "default": 100, "enabledWhen": "background.blur.enable" },
+        { "type": "toggle", "key": "background.blur.enable", "label": "Blur", "icon": "blur_on", "default": true },
         { "type": "slider", "key": "background.blur.extraZoom", "label": "Extra wallpaper zoom", "icon": "loupe", "min": 100, "max": 150, "step": 2, "scale": 100, "integer": true, "unit": "%", "default": 1.1 },
         { "type": "slider", "key": "background.veilOpacity", "label": "Surface veil opacity", "icon": "contrast", "min": 0, "max": 90, "step": 1, "scale": 100, "integer": true, "unit": "%", "default": 0.3 },
         {

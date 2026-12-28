@@ -147,6 +147,25 @@ static void testJsonAndConfig() {
   CHECK(cfg.digital.colorRole == "on_surface");
   CHECK(cfg.clockColorRole == "on_surface");
   CHECK(cfg.blurRadius == 100.f);
+  // Legacy per-config blur radius is ignored in favor of one tuned Dual-Kawase radius.
+  {
+    LockConfig legacyBlur;
+    CHECK(parseConfigJson(R"({"background":{"blur":{"enable":true,"radius":0,"extraZoom":1.2}}})",
+                          legacyBlur));
+    CHECK(legacyBlur.blurEnable);
+    CHECK(legacyBlur.blurRadius == 100.f);
+    CHECK(std::fabs(legacyBlur.extraZoom - 1.2f) < 1e-4f);
+
+    LockConfig numericBlur;
+    CHECK(parseConfigJson(R"({"background":{"blur":0}})", numericBlur));
+    CHECK(!numericBlur.blurEnable);
+    CHECK(numericBlur.blurRadius == 100.f);
+
+    LockConfig disabledBlur;
+    CHECK(parseConfigJson(R"({"background":{"blur":{"enable":false,"radius":100}}})",
+                          disabledBlur));
+    CHECK(!disabledBlur.blurEnable);
+  }
   CHECK(cfg.extraZoom == 1.f);
   CHECK(cfg.veilOpacity == 0.9f);
   CHECK(cfg.idleTimeoutSec == 2.0);
