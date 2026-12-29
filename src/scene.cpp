@@ -30,16 +30,18 @@ void PasswordCharSlot::advance(float dt) {
 
 float PasswordCharSlot::scale() const {
   float t = std::isfinite(age) ? std::max(0.f, age) : 0.f;
-  float s = 1.0f;
-  if (t < kSpawnPeakSec) {
-    s = kSpawnScale * easeOutCubic(t / kSpawnPeakSec);
-  } else if (t < kHoldSec) {
-    float p = (t - kSpawnPeakSec) / (kHoldSec - kSpawnPeakSec);
-    s = kSpawnScale + (kHoldScale - kSpawnScale) * smooth01(p);
+  float s = 1.f;
+  if (t < kSpawnPopSec) {
+    s = kPopScale * easeOutCubic(t / kSpawnPopSec);
+  } else if (t < kSpawnSettleSec) {
+    float p = (t - kSpawnPopSec) / (kSpawnSettleSec - kSpawnPopSec);
+    s = kPopScale + (kShapeScale - kPopScale) * smooth01(p);
+  } else if (t < kMorphStartSec) {
+    s = kShapeScale;
   } else if (t < kMorphEndSec) {
-    float p = (t - kHoldSec) / kMorphSec;
+    float p = (t - kMorphStartSec) / kMorphSec;
     float m = clamp01(evalCurve(CurveId::ExpressiveEffects, p));
-    s = kHoldScale + (1.f - kHoldScale) * m;
+    s = kShapeScale + (1.f - kShapeScale) * m;
   }
   float die = clamp01(death.val);
   return std::max(0.f, s * (1.f - die));
@@ -47,11 +49,11 @@ float PasswordCharSlot::scale() const {
 
 float PasswordCharSlot::morph() const {
   float t = std::isfinite(age) ? std::max(0.f, age) : 0.f;
-  if (t <= kHoldSec)
+  if (t <= kMorphStartSec)
     return 0.f;
   if (t >= kMorphEndSec)
     return 1.f;
-  float p = (t - kHoldSec) / kMorphSec;
+  float p = (t - kMorphStartSec) / kMorphSec;
   return clamp01(evalCurve(CurveId::ExpressiveEffects, p));
 }
 
@@ -124,6 +126,8 @@ void TextChangeAnim::advance(float dt) {
 Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cfg)) {
   pillSpring_.configure(motion::spatialDefault, true, profile_);
   pillSpring_.snap(kMinPillW);
+  groupStartSp_.configure(motion::spatialDefault, true, profile_);
+  groupStartSp_.snap(rowStartTarget());
   toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
   clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
   toolbarOffsetSp_.snap(kEnterOffsetPx);
@@ -134,8 +138,6 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
   scrimT_.snap(0.f);
   clockOpacity_.snap(0.f);
   exitDrift_.snap(0.f);
-  scrollX_.snap(0.f);
-  cursorX_.snap(0.f);
   hourAngleDeg_.snap(-90.f);
   minuteAngleDeg_.snap(-90.f);
   for (auto &b : buttons_) {
@@ -157,6 +159,8 @@ void Scene::applyConfig(const LockConfig &cfg) {
   profile_ = MotionProfile::from(cfg);
   pillSpring_.configure(motion::spatialDefault, true, profile_);
   pillSpring_.target = pillTargetWidth();
+  groupStartSp_.configure(motion::spatialDefault, true, profile_);
+  groupStartSp_.target = rowStartTarget();
   toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
   clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
   shake_.distance = kShakeDistance;
@@ -173,6 +177,7 @@ void Scene::start(double now) {
   unlockFailed_ = false;
   targetAction_ = TargetAction::Unlock;
   pillSpring_.target = pillTargetWidth();
+  groupStartSp_.target = rowStartTarget();
   syncToggleTweens();
 
   // Enter: frame 0 shows the sharp wallpaper at scale 1.0 (blur/scrim 0).
@@ -321,6 +326,17 @@ float Scene::pillTargetWidth() const {
   return std::clamp(content, kMinPillW, kMaxPillW);
 }
 
+float Scene::rowStartTarget() const {
+  // Center the row in the slot; once it outgrows the 180u inner window,
+  // keep the newest dot pinned at the right edge with a smooth scroll.
+  const float count = float(std::max(1, liveCount()));
+  const float content = count * kCharSize;
+  const float pillW = pillTargetWidth();
+  if (content <= kPasswordBoxInnerW)
+    return (pillW - content) * 0.5f;
+  return (pillW + kPasswordBoxInnerW) * 0.5f - content;
+}
+
 void Scene::markDying(PasswordCharSlot &slot) {
   if (slot.dying)
     return;
@@ -335,14 +351,9 @@ void Scene::clearSlots(float duration) {
     markDying(s);
 }
 
-void Scene::updateScrollAndCursor() {
-  int n = liveCount();
+void Scene::updateRowLayout() {
   pillSpring_.target = pillTargetWidth();
-  float contentW = float(n) * kCharSize;
-  float targetScroll = std::max(0.f, contentW - kPasswordBoxInnerW);
-  float targetCursor = float(n) * kCharSize;
-  scrollX_.animateTo(targetScroll, 0.400f, CurveId::EmphasizedDecel);
-  cursorX_.animateTo(targetCursor, 0.400f, CurveId::EmphasizedDecel);
+  groupStartSp_.target = rowStartTarget();
 }
 
 void Scene::typed(double now) {
@@ -360,12 +371,11 @@ void Scene::typed(double now) {
   s.pos = liveCount();
   s.shape = profile_.morph ? passwordShapeForIndex(idx) : PwSimpleDot;
   const int dir = (idx & 1) ? 1 : -1;
-  s.startRotationDeg =
-      profile_.morph ? float(dir) * (15.f + 2.5f * float(idx % 3)) : 0.f; // +-15..20 deg
+  s.startRotationDeg = profile_.morph ? float(dir) * 18.f : 0.f; // gentle +-18 deg twist
   s.opacity.startFromTo(0.f, 1.f, 0.050f, CurveId::ExpressiveEffects);
   s.colorT.startFromTo(0.f, 1.f, 1.000f, CurveId::ExpressiveEffects);
   slots_.push_back(s);
-  updateScrollAndCursor();
+  updateRowLayout();
 }
 
 void Scene::backspace(double now) {
@@ -382,7 +392,7 @@ void Scene::backspace(double now) {
       break;
     }
   }
-  updateScrollAndCursor();
+  updateRowLayout();
 }
 
 void Scene::submit(double now) {
@@ -404,7 +414,7 @@ void Scene::authResult(bool ok, double now) {
   unlockFailed_ = true;
   clearSlots();
   nextIndex_ = 0;
-  updateScrollAndCursor();
+  updateRowLayout();
   shake_.distance = kShakeDistance;
   shake_.trigger();
   touch(now);
@@ -417,7 +427,7 @@ void Scene::collapse(double now) {
   nextIndex_ = 0;
   collapsed_ = true;
   clearSlots();
-  updateScrollAndCursor();
+  updateRowLayout();
   touch(now);
 }
 
@@ -463,8 +473,6 @@ void Scene::stepAll(float dt) {
   scrimT_.advance(dt);
   clockOpacity_.advance(dt);
   exitDrift_.advance(dt);
-  scrollX_.advance(dt);
-  cursorX_.advance(dt);
   hourAngleDeg_.advance(dt);
   minuteAngleDeg_.advance(dt);
   shake_.advance(dt);
@@ -490,6 +498,7 @@ void Scene::stepAll(float dt) {
   while (springRem > 0.f) {
     float sub = std::min(springRem, kStep);
     pillSpring_.step(sub);
+    groupStartSp_.step(sub);
     toolbarOffsetSp_.step(sub);
     clockOffsetSp_.step(sub);
     springRem -= sub;
@@ -543,8 +552,7 @@ bool Scene::active() const {
   if (cfg_.cookie.constantlyRotate)
     return true;
   const Tween *ts[] = {&toolbarOpacity_, &blurT_,       &scrimT_,       &clockOpacity_,
-                       &exitDrift_,     &scrollX_,     &cursorX_,      &hourAngleDeg_,
-                       &minuteAngleDeg_};
+                       &exitDrift_,     &hourAngleDeg_, &minuteAngleDeg_};
   for (auto *t : ts)
     if (t->running)
       return true;
@@ -552,8 +560,8 @@ bool Scene::active() const {
     if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
       return true;
   }
-  if (!pillSpring_.settled(0.01f) || !toolbarOffsetSp_.settled(0.02f) ||
-      !clockOffsetSp_.settled(0.02f))
+  if (!pillSpring_.settled(0.01f) || !groupStartSp_.settled(0.02f) ||
+      !toolbarOffsetSp_.settled(0.02f) || !clockOffsetSp_.settled(0.02f))
     return true;
   for (const auto &s : slots_) {
     if (s.dying || s.opacity.running || s.colorT.running || s.death.running ||
@@ -611,6 +619,11 @@ float Scene::toolbarOffsetY() const {
 float Scene::pillWidth() const {
   float w = std::isfinite(pillSpring_.x) ? pillSpring_.x : kMinPillW;
   return std::clamp(w, kMinPillW, kMaxPillW);
+}
+
+float Scene::groupStartX() const {
+  float x = std::isfinite(groupStartSp_.x) ? groupStartSp_.x : rowStartTarget();
+  return x;
 }
 
 } // namespace llock

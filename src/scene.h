@@ -28,20 +28,22 @@ struct ButtonFeedback {
   RippleState ripple;
 };
 
-// Material 3 Expressive password dot (keyframes: spawn -> hold shape -> morph/shrink to circle).
+// Material 3 Expressive password dot (keyframes: pop -> hold shape -> morph/shrink to circle).
 struct PasswordCharSlot {
-  static constexpr float kSpawnPeakSec = 0.075f;
-  static constexpr float kHoldSec = 0.140f;
-  static constexpr float kMorphSec = 0.200f;
-  static constexpr float kMorphEndSec = kHoldSec + kMorphSec; // 340ms
+  static constexpr float kSpawnPopSec = 0.080f;    // 0 -> 1.15 shape overshoot
+  static constexpr float kSpawnSettleSec = 0.140f; // 1.15 -> 1.0 shape settle
+  static constexpr float kHoldSec = 0.160f;        // clear hold at full shaped size
+  static constexpr float kMorphStartSec = kSpawnSettleSec + kHoldSec; // 300ms
+  static constexpr float kMorphSec = 0.220f;
+  static constexpr float kMorphEndSec = kMorphStartSec + kMorphSec; // 520ms
 
-  // Diameters in responsive unit space. Spawn stays expressive and pops in,
-  // then morphs/shrinks into a compact, airy Android-style resting dot.
-  static constexpr float kSpawnDiameter = 14.f; // 13-15u peak pop-in shape
-  static constexpr float kHoldDiameter = 12.f;  // held shaped dot
-  static constexpr float kRestDiameter = 8.f;   // 7.5-9u resting circle
-  static constexpr float kSpawnScale = kSpawnDiameter / kRestDiameter;
-  static constexpr float kHoldScale = kHoldDiameter / kRestDiameter;
+  // Diameters in responsive unit space. Spawn stays visibly juicy, holds,
+  // then smoothly SDF-morphs and shrinks into a compact Android resting dot.
+  static constexpr float kRestDiameter = 8.f;      // 7.5-9u resting circle
+  static constexpr float kShapeDiameter = 14.f;    // ~1.75x resting shaped dot
+  static constexpr float kPopOvershoot = 1.15f;    // spring peak ~16.1u
+  static constexpr float kShapeScale = kShapeDiameter / kRestDiameter;
+  static constexpr float kPopScale = kShapeScale * kPopOvershoot;
 
   int index = 0;
   int pos = 0;   // stable horizontal slot position so rapid Backspace+type never jumps
@@ -79,7 +81,7 @@ class Scene {
 public:
   static constexpr float kCharSize = 18.f;            // pitch: 8 dot + 10 gap (1.25x diameter)
   static constexpr float kShapeRestSize = PasswordCharSlot::kRestDiameter;
-  static constexpr float kShapeSpawnSize = PasswordCharSlot::kSpawnDiameter;
+  static constexpr float kShapeSpawnSize = PasswordCharSlot::kShapeDiameter;
   static constexpr float kPillPad = 10.f;             // horizontal inset inside password pill
   static constexpr float kMinPillW = 150.f;           // fits placeholder text when empty
   static constexpr float kMaxPillW = 200.f;           // 180 inner content + 20 pad
@@ -152,9 +154,8 @@ public:
   float clockScale() const;
   float clockOffsetY() const;
   float pillWidth() const;
+  float groupStartX() const;
   float pillOpen() const { return liveCount() > 0 ? 1.f : 0.f; }
-  float scrollX() const { return scrollX_.val; }
-  float cursorX() const { return cursorX_.val; }
   float shakeX() const { return shake_.offset(); }
   float errorFlash() const { return unlockFailed_ ? 1.f : 0.f; }
   float glow() const { return liveCount() > 0 ? 1.f : 0.f; }
@@ -183,9 +184,10 @@ public:
 
 private:
   float pillTargetWidth() const;
+  float rowStartTarget() const;
   void markDying(PasswordCharSlot &slot);
   void clearSlots(float duration = 0.120f);
-  void updateScrollAndCursor();
+  void updateRowLayout();
   void syncToggleTweens();
   void stepAll(float dt);
   CurveId spatialCurve(CurveId c) const {
@@ -203,9 +205,8 @@ private:
   Tween scrimT_;
   Tween clockOpacity_;
   Tween exitDrift_;
-  Tween scrollX_;
-  Tween cursorX_;
   Spring pillSpring_;
+  Spring groupStartSp_;
   Tween hourAngleDeg_;
   Tween minuteAngleDeg_;
   ErrorShake shake_;

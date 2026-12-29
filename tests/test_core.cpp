@@ -335,33 +335,37 @@ static void testMotionAndScene() {
   CHECK(std::fabs(scaledShake.offset() - (-Scene::kShakeDistance)) < 1.f);
   CHECK(Scene::kShakeDistance > ErrorShake::kDistance);
 
-  // Password dots: expressive spawned shape (~14u) shrinks & morphs into an
-  // airy resting Android dot (~8u) with a 1.25x-diameter edge-to-edge gap.
+  // Password dots: juicy M3 shape pops to ~1.15x of its 1.75x-resting base
+  // (~16u peak / ~14u held), holds, then SDF-morphs & shrinks to an airy ~8u dot.
   {
-    CHECK(Scene::kShapeSpawnSize >= 13.f && Scene::kShapeSpawnSize <= 15.f);
+    CHECK(Scene::kShapeSpawnSize >= 14.f && Scene::kShapeSpawnSize <= 16.f);
     CHECK(Scene::kShapeRestSize >= 7.5f && Scene::kShapeRestSize <= 9.f);
-    CHECK(Scene::kShapeSpawnSize > Scene::kShapeRestSize * 1.5f);
+    const float spawnRatio = Scene::kShapeSpawnSize / Scene::kShapeRestSize;
+    CHECK(spawnRatio >= 1.75f && spawnRatio <= 1.95f);
     const float gap = Scene::kCharSize - Scene::kShapeRestSize;
     CHECK(gap >= Scene::kShapeRestSize * 1.1f && gap <= Scene::kShapeRestSize * 1.4f);
-    CHECK(PasswordCharSlot::kHoldSec >= 0.120f && PasswordCharSlot::kHoldSec <= 0.150f);
-    CHECK(PasswordCharSlot::kMorphSec >= 0.180f && PasswordCharSlot::kMorphSec <= 0.220f);
+    CHECK(PasswordCharSlot::kHoldSec >= 0.150f && PasswordCharSlot::kHoldSec <= 0.180f);
+    CHECK(PasswordCharSlot::kMorphSec >= 0.200f && PasswordCharSlot::kMorphSec <= 0.240f);
+    CHECK(std::fabs(PasswordCharSlot::kPopOvershoot - 1.15f) < 0.01f);
 
     PasswordCharSlot slot;
     slot.shape = PwClover4Leaf;
     slot.startRotationDeg = 18.f;
     slot.age = 0.f;
     CHECK(std::fabs(slot.scale()) < 0.01f);
-    slot.age = PasswordCharSlot::kSpawnPeakSec;
-    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kSpawnScale) < 0.02f);
-    CHECK(std::fabs(PasswordCharSlot::kRestDiameter * slot.scale() -
-                    PasswordCharSlot::kSpawnDiameter) < 0.25f);
-    slot.age = PasswordCharSlot::kHoldSec;
-    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kHoldScale) < 0.02f);
+    slot.age = PasswordCharSlot::kSpawnPopSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kPopScale) < 0.03f);
+    CHECK(PasswordCharSlot::kRestDiameter * slot.scale() > Scene::kShapeSpawnSize);
+    slot.age = PasswordCharSlot::kSpawnSettleSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kShapeScale) < 0.02f);
     CHECK(std::fabs(slot.morph()) < 0.02f);
     CHECK(std::fabs(slot.rotationDeg() - 18.f) < 0.5f);
-    slot.age = PasswordCharSlot::kHoldSec + PasswordCharSlot::kMorphSec * 0.5f;
+    slot.age = PasswordCharSlot::kMorphStartSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kShapeScale) < 0.02f);
+    CHECK(std::fabs(slot.morph()) < 0.02f);
+    slot.age = PasswordCharSlot::kMorphStartSec + PasswordCharSlot::kMorphSec * 0.5f;
     CHECK(slot.morph() > 0.1f && slot.morph() < 0.999f);
-    CHECK(slot.scale() > 1.f && slot.scale() < PasswordCharSlot::kHoldScale);
+    CHECK(slot.scale() > 1.f && slot.scale() < PasswordCharSlot::kShapeScale);
     CHECK(slot.rotationDeg() > 0.f && slot.rotationDeg() < 18.f);
     slot.age = PasswordCharSlot::kMorphEndSec;
     CHECK(std::fabs(slot.scale() - 1.0f) < 0.01f);
@@ -503,6 +507,60 @@ static void testMotionAndScene() {
   CHECK(sc.slots().empty() && !sc.active());
   sc.typed(t);
   CHECK(!sc.unlockFailed());
+
+  // Dots are horizontally centered and spring-reflow on type/backspace.
+  {
+    Scene re(cfg);
+    double rt = 700.0;
+    re.start(rt);
+    runFor(re, rt, 1.0);
+    re.typed(rt);
+    runFor(re, rt, 0.8);
+    const float center1 = re.groupStartX() + Scene::kCharSize * 0.5f;
+    CHECK(std::fabs(center1 - re.pillWidth() * 0.5f) < 0.25f);
+
+    const float startBefore = re.groupStartX();
+    re.typed(rt);
+    CHECK(std::fabs(re.groupStartX() - startBefore) < 0.01f); // spring, not jump
+    rt += 1.0 / 60.0;
+    re.advance(rt);
+    CHECK(re.groupStartX() < startBefore && re.groupStartX() > startBefore - 9.f);
+    runFor(re, rt, 0.8);
+    const float center2 = re.groupStartX() + Scene::kCharSize;
+    CHECK(std::fabs(center2 - re.pillWidth() * 0.5f) < 0.25f);
+
+    const float startWide = re.groupStartX();
+    re.backspace(rt);
+    rt += 1.0 / 60.0;
+    re.advance(rt);
+    CHECK(re.groupStartX() > startWide);
+    runFor(re, rt, 0.8);
+    CHECK(std::fabs(re.groupStartX() + Scene::kCharSize * 0.5f -
+                    re.pillWidth() * 0.5f) < 0.25f);
+  }
+
+  // Fast typing keeps independent timers on every dot (earlier dots morph
+  // while newly typed dots are still in their expressive hold).
+  {
+    Scene ft(cfg);
+    double tt = 800.0;
+    ft.start(tt);
+    runFor(ft, tt, 1.0);
+    for (int i = 0; i < 6; ++i) {
+      ft.typed(tt);
+      tt += 1.0 / 60.0;
+      ft.advance(tt);
+    }
+    runFor(ft, tt, 0.22);
+    const auto &sl = ft.slots();
+    CHECK(sl.size() == 6);
+    CHECK(sl[0].age > sl[5].age + 0.05f);
+    CHECK(sl[0].morph() > 0.f);
+    CHECK(sl[5].morph() < 0.01f);
+    CHECK(sl[5].age < PasswordCharSlot::kMorphStartSec);
+    for (const auto &d : sl)
+      CHECK(std::fabs(d.startRotationDeg) <= 18.01f);
+  }
 
   // Unlock exit: ~300ms continuous blur melt + scrim clear + alpha fade
   // with gentle ~10u upward drift, wallpaper locked at 1.0, then active stops.

@@ -214,8 +214,6 @@ uniform vec4 uColStart; // colPrimary
 uniform vec4 uColEnd;   // colOnLayer1
 uniform vec4 uClipBox;  // center.xy, half-size.xy (local px)
 uniform float uClipR;
-uniform vec4 uCaret;    // x, y, w, h (local px); w <= 0 disables
-uniform vec4 uCaretCol;
 uniform float uAlpha;
 in vec2 vLocal;
 out vec4 o;
@@ -300,12 +298,6 @@ void main() {
     vec4 sc = mix(uColStart, uColEnd, clamp(uB[i].z, 0.0, 1.0));
     float a = cov * sc.a;
     acc = vec4(sc.rgb * a, a) + acc * (1.0 - a);
-  }
-  if (uCaret.z > 0.1 && uCaret.w > 0.1) {
-    vec2 ch = uCaret.zw * 0.5;
-    float cd = sdRoundBox(vLocal - (uCaret.xy + ch), ch, ch.x);
-    float ca = clamp(0.5 - cd / max(fwidth(cd), 1e-4), 0.0, 1.0) * uCaretCol.a;
-    acc = vec4(uCaretCol.rgb * ca, ca) + acc * (1.0 - ca);
   }
   o = acc * clipCov * uAlpha;
 }
@@ -1516,7 +1508,6 @@ void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const Appeara
       setUC(pShapes_, "uColEnd", bg);
       setU4(pShapes_, "uClipBox", bSz * 0.5f, bSz * 0.5f, 1e5f, 1e5f);
       setU1(pShapes_, "uClipR", 0.f);
-      setU4(pShapes_, "uCaret", 0.f, 0.f, 0.f, 0.f);
       setU1(pShapes_, "uAlpha", alpha);
       drawQuad(pShapes_, bx, by, bSz, bSz, W, H, false);
 
@@ -1845,7 +1836,7 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   const Scene &S = *fi.scene;
   const auto &slots = S.slots();
   const float charSize = Scene::kCharSize * uBar * tbScale;
-  const float pad = Scene::kPillPad * uBar * tbScale;
+  const float groupStart = S.groupStartX() * uBar * tbScale;
   const float dotDiameter = Scene::kShapeRestSize * uBar * tbScale;
 
   float bx = pivotX + (passBox.x - pivotX) * tbScale;
@@ -1857,13 +1848,12 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   float ubArr[kMaxShapeInstances * 4] = {};
   const size_t total = slots.size();
   const size_t start = total > size_t(kMaxShapeInstances) ? total - kMaxShapeInstances : 0;
-  const float scroll = S.scrollX() * uBar * tbScale;
   int n = 0;
   for (size_t i = start; i < total && n < kMaxShapeInstances; ++i, ++n) {
     const PasswordCharSlot &sl = slots[i];
     const float scale = std::max(sl.scale(), 0.f);
     const float hs = dotDiameter * 0.5f * scale;
-    ua[n * 4 + 0] = pad + float(sl.pos) * charSize + charSize * 0.5f - scroll;
+    ua[n * 4 + 0] = groupStart + float(sl.pos) * charSize + charSize * 0.5f;
     ua[n * 4 + 1] = bh * 0.5f;
     ua[n * 4 + 2] = hs;
     ua[n * 4 + 3] = sl.rotationRad();
@@ -1883,11 +1873,6 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   float clipW = std::max(1.f, bw - 8.f * uBar * tbScale);
   setU4(pShapes_, "uClipBox", bw * 0.5f, bh * 0.5f, clipW * 0.5f, bh * 0.5f);
   setU1(pShapes_, "uClipR", bh * 0.5f);
-  float caretX = pad + S.cursorX() * uBar * tbScale - scroll;
-  float caretW = 2.f * uBar * tbScale;
-  float caretH = 20.f * uBar * tbScale;
-  setU4(pShapes_, "uCaret", caretX, (bh - caretH) * 0.5f, caretW, caretH);
-  setUC(pShapes_, "uCaretCol", ac.colPrimary);
   setU1(pShapes_, "uAlpha", tbAlpha);
   drawQuad(pShapes_, bx, by, bw, bh, W, H, false);
 }
