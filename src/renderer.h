@@ -64,16 +64,25 @@ struct IconTex {
   int w = 0, h = 0;
 };
 
+// Pre-rendered progressive blur chain: level 0 is the sharp source texture,
+// levels 1..N are FBOs with progressively stronger Dual-Kawase blur. The
+// composite shader samples adjacent levels and linearly interpolates them so
+// animation never steps discrete pass counts.
+struct BlurChain {
+  static constexpr int kMaxLevels = 5;
+  RenderTarget lvl[kMaxLevels]; // lvl[k-1] stores blur level k (1..N)
+  int levels = 0;
+  int outW = 0, outH = 0;
+  float radius = -1.f;
+  uint64_t generation = 0;
+  void destroy();
+};
+
 struct OutputGL {
-  static constexpr int kMaxLevels = 6;
   static constexpr int kMaxNotifs = 6;
   static constexpr int kMaxBorderChars = 16;
 
-  RenderTarget lvl[kMaxLevels];
-  int levels = 0;
-  int sizeW = 0, sizeH = 0;
-  float blurRadiusBuilt = -1.f;
-  uint64_t blurGeneration = 0;
+  BlurChain wallBlur;
 
   // Clock & status textures
   TextTex clockTime, clockHour, clockMin, clockAmPm, dateLong, dateWeekday, dateShort;
@@ -122,7 +131,8 @@ public:
 private:
   void destroyGLObjects();
   void uploadWallpaper();
-  void buildBlur(OutputGL &out, int W, int H, float scale);
+  bool buildBlurChain(BlurChain &chain, GLuint srcTex, int srcW, int srcH, int W, int H,
+                      float scale, uint64_t generation);
   void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip,
                 float rotRad = 0.f);
   void drawRRect(int W, int H, float cx, float cy, float hw, float hh, float r, Rgba fill,

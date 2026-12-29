@@ -90,10 +90,15 @@ void main() {
 const char *kCompositeFS = R"(#version 300 es
 precision highp float;
 uniform sampler2D uWall;
-uniform sampler2D uBlur;
-uniform vec2 uCover;
+uniform sampler2D uBlur1;
+uniform sampler2D uBlur2;
+uniform sampler2D uBlur3;
+uniform sampler2D uBlur4;
+uniform sampler2D uBlur5;
+uniform vec2 uWallCover;
 uniform float uZoom;
 uniform float uBlurAmt;
+uniform float uNumLevels;
 uniform float uHasWall;
 uniform float uHasBlur;
 uniform vec4 uVeil;      // Background.qml colLayer0Base + veil alpha
@@ -102,8 +107,23 @@ uniform vec3 uBaseAccent;// Fallback tonal gradient accent
 uniform vec2 uRes;
 in vec2 vUv;
 out vec4 o;
+
+vec3 wallLevel(int idx, vec2 c) {
+  if (idx <= 0)
+    return texture(uWall, (c - 0.5) * uWallCover + 0.5).rgb;
+  if (idx == 1)
+    return texture(uBlur1, c).rgb;
+  if (idx == 2)
+    return texture(uBlur2, c).rgb;
+  if (idx == 3)
+    return texture(uBlur3, c).rgb;
+  if (idx == 4)
+    return texture(uBlur4, c).rgb;
+  return texture(uBlur5, c).rgb;
+}
+
 void main() {
-  // Wallpaper is always locked at 1.0 scale during enter and exit.
+  // Background is always locked at 1.0 scale during enter and exit.
   float z = max(uZoom, 1.0);
   vec2 c = (vUv - 0.5) / z + 0.5;
   vec2 aspect = vec2(uRes.x / max(uRes.y, 1.0), 1.0);
@@ -111,10 +131,23 @@ void main() {
   vec3 fallback = mix(uBaseAccent, uBase, smoothstep(0.0, 1.25, dist));
   fallback = mix(fallback, uBase * 0.85, clamp(vUv.y * 0.35, 0.0, 0.35));
 
-  vec3 sharp = texture(uWall, (c - 0.5) * uCover + 0.5).rgb;
-  vec3 blur = uHasBlur > 0.5 ? texture(uBlur, c).rgb : sharp;
-  // Continuous sharp <-> fully-blurred blend; no per-level pops or steps.
-  vec3 wallCol = mix(sharp, blur, clamp(uBlurAmt, 0.0, 1.0));
+  vec3 wallCol = vec3(0.0);
+  if (uHasWall > 0.5) {
+    if (uHasBlur > 0.5 && uNumLevels > 0.5) {
+      // Continuous progression through the pre-rendered pyramid: interpolate
+      // adjacent blur levels with the fractional level position, never step.
+      float l = clamp(uBlurAmt, 0.0, 1.0) * uNumLevels;
+      float li = floor(l);
+      float f = l - li;
+      int i0 = int(li);
+      int i1 = min(i0 + 1, int(uNumLevels + 0.5));
+      vec3 a = wallLevel(i0, c);
+      vec3 b = wallLevel(i1, c);
+      wallCol = mix(a, b, f);
+    } else {
+      wallCol = texture(uWall, (c - 0.5) * uWallCover + 0.5).rgb;
+    }
+  }
   vec3 col = mix(fallback, wallCol, uHasWall);
   col = mix(col, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
   o = vec4(col, 1.0);
@@ -669,13 +702,17 @@ std::vector<std::string> splitUtf8Chars(const std::string &s, size_t maxChars) {
 } // namespace
 
 // ------------------------------------------------------------------ lifecycle
-void OutputGL::destroy() {
+void BlurChain::destroy() {
   for (auto &l : lvl)
     l.destroy();
   levels = 0;
-  sizeW = sizeH = 0;
-  blurRadiusBuilt = -1.f;
-  blurGeneration = 0;
+  outW = outH = 0;
+  radius = -1.f;
+  generation = 0;
+}
+
+void OutputGL::destroy() {
+  wallBlur.destroy();
 
   for (TextTex *t :
        {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dateWeekday, &dateShort,
@@ -873,20 +910,19 @@ void Renderer::prepareBackground(OutputGL &out, int W, int H, float scale, bool 
   if (!pendingWall_.empty())
     uploadWallpaper();
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
-  if (hasWall && blurEnable &&
-      (out.sizeW != W || out.sizeH != H || out.blurGeneration != wallGen_ ||
-       std::fabs(out.blurRadiusBuilt - 100.f) > 0.5f)) {
-    buildBlur(out, W, H, scale);
+  if (hasWall && blurEnable) {
+    const bool stale = out.wallBlur.levels == 0 || out.wallBlur.outW != W ||
+                       out.wallBlur.outH != H || out.wallBlur.generation != wallGen_ ||
+                       std::fabs(out.wallBlur.radius - 100.f) > 0.5f;
+    if (stale &&
+        !buildBlurChain(out.wallBlur, wallTex_, wallW_, wallH_, W, H, scale, wallGen_))
+      std::fprintf(stderr, "logical-lock: blur pyramid build failed for output %dx%d\n", W, H);
+  } else if (out.wallBlur.levels > 0) {
+    out.wallBlur.destroy();
   }
   if (!hasWall && wallTex_ != 0) {
     glDeleteTextures(1, &wallTex_);
     wallTex_ = 0;
-    for (auto &l : out.lvl)
-      l.destroy();
-    out.levels = 0;
-    out.sizeW = out.sizeH = 0;
-    out.blurRadiusBuilt = -1.f;
-    out.blurGeneration = 0;
   }
 }
 
@@ -917,67 +953,98 @@ void Renderer::drawQuad(GLuint prog, float x, float y, float w, float h, int W, 
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-void Renderer::buildBlur(OutputGL &out, int W, int H, float scale) {
+bool Renderer::buildBlurChain(BlurChain &chain, GLuint srcTex, int srcW, int srcH, int W, int H,
+                              float scale, uint64_t generation) {
   constexpr float kBlurRadius = 100.f;
-  for (auto &l : out.lvl)
-    l.destroy();
-  out.levels = 0;
+  chain.destroy();
+  if (!srcTex || srcW <= 0 || srcH <= 0 || W <= 0 || H <= 0)
+    return false;
 
-  const int levels = scale >= 1.75f ? 5 : 4;
   const int bw = std::max(2, W / 2), bh = std::max(2, H / 2);
-  if (!out.lvl[0].create(std::max(1, bw), std::max(1, bh))) {
-    out.sizeW = W;
-    out.sizeH = H;
-    out.blurRadiusBuilt = kBlurRadius;
-    out.blurGeneration = wallGen_;
-    return;
+  int levels = scale >= 1.75f ? 5 : 4;
+  while (levels > 1 && ((bw >> levels) < 1 || (bh >> levels) < 1))
+    --levels;
+  if (levels < 1)
+    return false;
+
+  RenderTarget down[BlurChain::kMaxLevels + 1];
+  RenderTarget scratch[BlurChain::kMaxLevels];
+  auto cleanup = [&]() {
+    for (auto &t : down)
+      t.destroy();
+    for (auto &t : scratch)
+      t.destroy();
+  };
+  if (!down[0].create(bw, bh)) {
+    cleanup();
+    return false;
   }
   for (int i = 1; i <= levels; ++i) {
-    if (!out.lvl[i].create(std::max(1, bw >> i), std::max(1, bh >> i))) {
-      for (auto &l : out.lvl)
-        l.destroy();
-      out.levels = 0;
-      out.sizeW = W;
-      out.sizeH = H;
-      out.blurRadiusBuilt = kBlurRadius;
-      out.blurGeneration = wallGen_;
-      return;
+    if (!down[i].create(std::max(1, bw >> i), std::max(1, bh >> i))) {
+      cleanup();
+      return false;
     }
   }
-  out.levels = levels;
+  for (int i = 1; i < levels; ++i) {
+    if (!scratch[i].create(down[i].w, down[i].h)) {
+      cleanup();
+      return false;
+    }
+  }
+  for (int k = 0; k < levels; ++k) {
+    if (!chain.lvl[k].create(bw, bh)) {
+      cleanup();
+      chain.destroy();
+      return false;
+    }
+  }
 
   const float offset = 0.6f + 1.0f * (kBlurRadius / 100.f); // 1.6 -> lush Gaussian match
-
   glDisable(GL_BLEND);
-  float cx = 1.f, cy = 1.f;
-  coverFor(wallW_, wallH_, W, H, cx, cy);
-
-  glBindFramebuffer(GL_FRAMEBUFFER, out.lvl[0].fbo);
-  glViewport(0, 0, out.lvl[0].w, out.lvl[0].h);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, wallTex_);
+  float cx = 1.f, cy = 1.f;
+  coverFor(srcW, srcH, W, H, cx, cy);
+
+  // Down pyramid: down[0] is a half-res copy of the source, down[i] halves it.
+  glBindFramebuffer(GL_FRAMEBUFFER, down[0].fbo);
+  glViewport(0, 0, down[0].w, down[0].h);
+  glBindTexture(GL_TEXTURE_2D, srcTex);
   glUseProgram(pCopy_);
   setU1i(pCopy_, "uTex", 0);
   setU2(pCopy_, "uCover", cx, cy);
-  drawQuad(pCopy_, 0, 0, float(out.lvl[0].w), float(out.lvl[0].h), out.lvl[0].w, out.lvl[0].h,
-           true);
-
+  drawQuad(pCopy_, 0, 0, float(down[0].w), float(down[0].h), down[0].w, down[0].h, true);
   for (int i = 1; i <= levels; ++i) {
-    auto &dst = out.lvl[i];
+    auto &dst = down[i];
     glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
     glViewport(0, 0, dst.w, dst.h);
-    glBindTexture(GL_TEXTURE_2D, out.lvl[i - 1].tex);
+    glBindTexture(GL_TEXTURE_2D, down[i - 1].tex);
     glUseProgram(pDown_);
     setU1i(pDown_, "uTex", 0);
     setU2(pDown_, "uHalfPixel", 0.5f / float(dst.w), 0.5f / float(dst.h));
     setU1(pDown_, "uOffset", offset);
     drawQuad(pDown_, 0, 0, float(dst.w), float(dst.h), dst.w, dst.h, true);
   }
-  for (int i = levels - 1; i >= 0; --i) {
-    auto &dst = out.lvl[i];
+
+  // Each blur level k runs k up-passes from down[k] back to half-res, giving
+  // progressively stronger blur (level N matches the full dual-Kawase blur).
+  for (int k = 1; k <= levels; ++k) {
+    GLuint prevTex = down[k].tex;
+    for (int j = k - 1; j >= 1; --j) {
+      auto &dst = scratch[j];
+      glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
+      glViewport(0, 0, dst.w, dst.h);
+      glBindTexture(GL_TEXTURE_2D, prevTex);
+      glUseProgram(pUp_);
+      setU1i(pUp_, "uTex", 0);
+      setU2(pUp_, "uHalfPixel", 0.5f / float(dst.w), 0.5f / float(dst.h));
+      setU1(pUp_, "uOffset", offset);
+      drawQuad(pUp_, 0, 0, float(dst.w), float(dst.h), dst.w, dst.h, true);
+      prevTex = dst.tex;
+    }
+    auto &dst = chain.lvl[k - 1];
     glBindFramebuffer(GL_FRAMEBUFFER, dst.fbo);
     glViewport(0, 0, dst.w, dst.h);
-    glBindTexture(GL_TEXTURE_2D, out.lvl[i + 1].tex);
+    glBindTexture(GL_TEXTURE_2D, prevTex);
     glUseProgram(pUp_);
     setU1i(pUp_, "uTex", 0);
     setU2(pUp_, "uHalfPixel", 0.5f / float(dst.w), 0.5f / float(dst.h));
@@ -985,10 +1052,15 @@ void Renderer::buildBlur(OutputGL &out, int W, int H, float scale) {
     drawQuad(pUp_, 0, 0, float(dst.w), float(dst.h), dst.w, dst.h, true);
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  out.sizeW = W;
-  out.sizeH = H;
-  out.blurRadiusBuilt = kBlurRadius;
-  out.blurGeneration = wallGen_;
+  glActiveTexture(GL_TEXTURE0);
+  cleanup();
+
+  chain.levels = levels;
+  chain.outW = W;
+  chain.outH = H;
+  chain.radius = kBlurRadius;
+  chain.generation = generation;
+  return true;
 }
 
 void Renderer::updateText(TextTex &t, const std::string &text, const FontSpec &fs) {
@@ -1088,21 +1160,30 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   glViewport(0, 0, W, H);
   glDisable(GL_BLEND);
 
-  // ---- background composite (Dual-Kawase blur + extraZoom + colLayer0Base veil) ----
-  const bool hasBlur = hasWall && cfg.blurEnable && out.levels > 0;
+  // ---- background composite (progressive Dual-Kawase blur + veil) ----
+  const bool hasBlur = hasWall && cfg.blurEnable && out.wallBlur.levels > 0;
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, hasWall ? wallTex_ : 0);
-  glActiveTexture(GL_TEXTURE1);
-  glBindTexture(GL_TEXTURE_2D, hasBlur ? out.lvl[0].tex : 0);
+  for (int i = 0; i < BlurChain::kMaxLevels; ++i) {
+    glActiveTexture(GL_TEXTURE1 + i);
+    GLuint tex = hasBlur && i < out.wallBlur.levels ? out.wallBlur.lvl[i].tex : 0;
+    glBindTexture(GL_TEXTURE_2D, tex);
+  }
+  glActiveTexture(GL_TEXTURE0);
   glUseProgram(pComp_);
   setU1i(pComp_, "uWall", 0);
-  setU1i(pComp_, "uBlur", 1);
+  for (int i = 0; i < BlurChain::kMaxLevels; ++i) {
+    const char *name = i == 0 ? "uBlur1" : i == 1 ? "uBlur2" : i == 2 ? "uBlur3"
+                       : i == 3 ? "uBlur4" : "uBlur5";
+    setU1i(pComp_, name, 1 + i);
+  }
   float cx = 1.f, cy = 1.f;
   if (hasWall)
     coverFor(wallW_, wallH_, W, H, cx, cy);
-  setU2(pComp_, "uCover", cx, cy);
+  setU2(pComp_, "uWallCover", cx, cy);
   setU1(pComp_, "uZoom", S.zoom());
   setU1(pComp_, "uBlurAmt", S.blurAmount());
+  setU1(pComp_, "uNumLevels", hasBlur ? float(out.wallBlur.levels) : 0.f);
   setU1(pComp_, "uHasWall", hasWall ? 1.f : 0.f);
   setU1(pComp_, "uHasBlur", hasBlur ? 1.f : 0.f);
   setU4(pComp_, "uVeil", ac.colLayer0Base.r, ac.colLayer0Base.g, ac.colLayer0Base.b, S.scrimAlpha());
