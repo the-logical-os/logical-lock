@@ -140,6 +140,7 @@ private:
   DockHit pressed_ = DockHit::None;
   double pointerX_ = 0.0, pointerY_ = 0.0;
   bool cursorVisible_ = false;
+  bool pointerMoved_ = false;
   double cursorHideAt_ = -1.0;
 
   // XKB + Compose

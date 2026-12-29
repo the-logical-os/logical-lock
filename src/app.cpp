@@ -747,7 +747,7 @@ void App::applyCursor(wl_cursor *cur) {
 }
 
 void App::hideCursor() {
-  if (!ptr_ || !pointerSerial_ || !cursorVisible_)
+  if (!ptr_ || !pointerSerial_)
     return;
   wl_pointer_set_cursor(ptr_, pointerSerial_, nullptr, 0, 0);
   cursorVisible_ = false;
@@ -759,7 +759,10 @@ void App::updatePointer(DockHit hit, bool fromMotion) {
   for (int i = 0; i < int(DockButton::Count); ++i)
     scene_->setHover(DockButton(i), DockButton(i) == db);
 
-  if (hit == DockHit::Password) {
+  // Stay hidden on lock until the pointer genuinely moves.
+  if (!fromMotion && !pointerMoved_) {
+    hideCursor();
+  } else if (hit == DockHit::Password) {
     applyCursor(cursorText_ ? cursorText_ : cursorDefault_);
     cursorHideAt_ = -1.0;
   } else if (hit != DockHit::None) {
@@ -814,6 +817,7 @@ void App::onPointerMotion(uint32_t time, double sx, double sy) {
   (void)time;
   pointerX_ = sx;
   pointerY_ = sy;
+  pointerMoved_ = true;
   if (!pointerOutput_ || !scene_ || scene_->unlocking())
     return;
   DockHit h = pointerOutput_->layout.hit(float(sx * pointerOutput_->scale),
