@@ -87,11 +87,16 @@ public:
   static constexpr float kMaxPillW = 200.f;           // 180 inner content + 20 pad
   static constexpr float kPasswordBoxInnerW = 180.f;
   static constexpr float kShakeDistance = 39.f;        // 30px baseline scaled to larger dots
-  static constexpr float kEnterDurationSec = 0.350f;   // enter blur/scrim/UI 320-380 ms
-  static constexpr float kExitDurationSec = 0.300f;    // unlock exit 260-320 ms
-  static constexpr double kUnlockDurationSec = 0.300;  // unlock_and_destroy deadline
-  static constexpr float kEnterOffsetPx = 18.f;        // enter glide: +18u -> 0
-  static constexpr float kExitLiftPx = 10.f;           // exit gentle upward drift ~10u
+  static constexpr float kEnterDurationSec = 0.400f;   // enter blur/scrim/UI 380-420 ms
+  static constexpr float kExitDurationSec = 0.300f;    // unlock exit 280-320 ms
+  static constexpr double kUnlockDurationSec = 0.300;  // unlock when exit progress reaches 1.0
+  static constexpr float kEnterClockScale = 0.93f;     // enter clock 0.93 -> 1.0
+  static constexpr float kEnterClockOffsetPx = 26.f;   // enter clock +26u -> 0
+  static constexpr float kEnterToolbarOffsetPx = 32.f; // enter toolbar +32u -> 0
+  static constexpr float kEnterToolbarStagger = 0.040f;// bottom bar +40 ms stagger
+  static constexpr float kExitClockScale = 0.96f;      // exit clock 1.0 -> 0.96
+  static constexpr float kExitClockOffsetPx = -14.f;   // exit clock 0 -> -14u
+  static constexpr float kExitToolbarOffsetPx = 20.f;  // exit toolbar 0 -> +20u
   static constexpr int kMaxVisible = 64;
 
   explicit Scene(const LockConfig &cfg);
@@ -144,13 +149,15 @@ public:
   float scrimAlpha() const;
   float zoom() const;
   float enterProgress() const;
-  float wallpaperAlpha() const { return 1.f; } // wallpaper shown from frame 0
+  float exitProgress() const;
+  float wallpaperMix() const; // 0 = captured live desktop, 1 = wallpaper
+  float wallpaperAlpha() const { return 1.f; }
   float wallpaperScale() const;
   float toolbarScale() const;
   float toolbarOffsetY() const;
-  float toolbarOpacity() const { return toolbarOpacity_.val; }
+  float toolbarOpacity() const;
   float clockAlpha() const;
-  float clockIn() const { return clockOpacity_.val; }
+  float clockIn() const { return clockAlpha(); }
   float clockScale() const;
   float clockOffsetY() const;
   float pillWidth() const;
@@ -185,6 +192,8 @@ public:
 private:
   float pillTargetWidth() const;
   float rowStartTarget() const;
+  float enterTimeline() const;
+  float exitTimeline() const;
   void markDying(PasswordCharSlot &slot);
   void clearSlots(float duration = 0.120f);
   void updateRowLayout();
@@ -200,11 +209,7 @@ private:
 
   Spring toolbarOffsetSp_;
   Spring clockOffsetSp_;
-  Tween toolbarOpacity_;
-  Tween blurT_;
-  Tween scrimT_;
-  Tween clockOpacity_;
-  Tween exitDrift_;
+  Spring clockScaleSp_;
   Spring pillSpring_;
   Spring groupStartSp_;
   Tween hourAngleDeg_;
@@ -230,6 +235,14 @@ private:
   double lastInput_ = 0.0;
   float unlockElapsed_ = 0.f;
   float enterElapsed_ = 0.f;
+  float exitStartClockAlpha_ = 0.f;
+  float exitStartToolbarAlpha_ = 0.f;
+  float exitStartBlur_ = 0.f;
+  float exitStartScrimAlpha_ = 0.f;
+  float exitStartClockOffset_ = 0.f;
+  float exitStartToolbarOffset_ = 0.f;
+  float exitStartClockScale_ = 1.f;
+  float exitStartWallpaperMix_ = 1.f;
   int nextIndex_ = 0;
   int overflow_ = 0;
 };

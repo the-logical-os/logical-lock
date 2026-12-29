@@ -130,14 +130,13 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
   groupStartSp_.snap(rowStartTarget());
   toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
   clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  toolbarOffsetSp_.snap(kEnterOffsetPx);
-  clockOffsetSp_.snap(kEnterOffsetPx);
+  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
+  toolbarOffsetSp_.snap(kEnterToolbarOffsetPx);
+  clockOffsetSp_.snap(kEnterClockOffsetPx);
+  clockOffsetSp_.target = 0.f;
+  clockScaleSp_.snap(kEnterClockScale);
+  clockScaleSp_.target = 1.f;
   shake_.distance = kShakeDistance;
-  toolbarOpacity_.snap(0.f);
-  blurT_.snap(0.f);
-  scrimT_.snap(0.f);
-  clockOpacity_.snap(0.f);
-  exitDrift_.snap(0.f);
   hourAngleDeg_.snap(-90.f);
   minuteAngleDeg_.snap(-90.f);
   for (auto &b : buttons_) {
@@ -163,6 +162,7 @@ void Scene::applyConfig(const LockConfig &cfg) {
   groupStartSp_.target = rowStartTarget();
   toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
   clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
+  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
   shake_.distance = kShakeDistance;
   if (!cfg_.cookie.constantlyRotate)
     cookieRotationDeg_ = 0.f;
@@ -180,26 +180,20 @@ void Scene::start(double now) {
   groupStartSp_.target = rowStartTarget();
   syncToggleTweens();
 
-  // Enter: frame 0 shows the sharp wallpaper at scale 1.0 (blur/scrim 0).
-  // Over ~350ms blur and scrim ramp continuously while clock/controls fade
-  // in and glide upward from +18u on spatial springs.
+  // Enter: frame 0 shows the sharp captured desktop at scale 1.0 (blur/scrim
+  // 0, UI hidden). Over ~400ms blur/scrim/UI share one expressive ease-out
+  // timeline while the clock and controls glide in on spatial springs.
   enterElapsed_ = 0.f;
   unlockElapsed_ = 0.f;
-  clockOpacity_.snap(0.f);
-  toolbarOpacity_.snap(0.f);
-  clockOpacity_.startFromTo(0.f, 1.f, kEnterDurationSec, CurveId::ExpressiveEffects);
-  toolbarOpacity_.startFromTo(0.f, 1.f, kEnterDurationSec, CurveId::ExpressiveEffects);
   toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
   clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  toolbarOffsetSp_.snap(kEnterOffsetPx);
-  toolbarOffsetSp_.target = 0.f;
-  clockOffsetSp_.snap(kEnterOffsetPx);
+  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
+  toolbarOffsetSp_.snap(kEnterToolbarOffsetPx);
+  toolbarOffsetSp_.target = kEnterToolbarOffsetPx; // waits +40ms stagger
+  clockOffsetSp_.snap(kEnterClockOffsetPx);
   clockOffsetSp_.target = 0.f;
-  blurT_.snap(0.f);
-  if (cfg_.blurEnable)
-    blurT_.startFromTo(0.f, 1.f, kEnterDurationSec, CurveId::Linear);
-  scrimT_.startFromTo(0.f, 1.f, kEnterDurationSec, CurveId::Linear);
-  exitDrift_.snap(0.f);
+  clockScaleSp_.snap(kEnterClockScale);
+  clockScaleSp_.target = 1.f;
 }
 
 void Scene::touch(double now) {
@@ -441,18 +435,19 @@ void Scene::beginUnlock(double now) {
   touch(now);
   if (std::isfinite(now))
     last_ = now;
+  // Snapshot the settled (or mid-enter) state so the shared ease-in-out exit
+  // timeline melts every visual back to the captured desktop continuously.
+  exitStartClockAlpha_ = clockAlpha();
+  exitStartToolbarAlpha_ = toolbarOpacity();
+  exitStartBlur_ = blurAmount();
+  exitStartScrimAlpha_ = scrimAlpha();
+  exitStartClockOffset_ = clockOffsetY();
+  exitStartToolbarOffset_ = toolbarOffsetY();
+  exitStartClockScale_ = clockScale();
+  exitStartWallpaperMix_ = wallpaperMix();
   unlocking_ = true;
   verifying_ = false;
   unlockElapsed_ = 0.f;
-  // Smooth exit (~300ms): blur melts to sharp, scrim clears, and clock/pill
-  // fade out with a gentle ~10u upward drift. Wallpaper stays locked at 1.0.
-  blurT_.animateTo(0.f, kExitDurationSec, CurveId::Linear);
-  scrimT_.animateTo(0.f, kExitDurationSec, CurveId::Linear);
-  toolbarOpacity_.animateTo(0.f, kExitDurationSec, CurveId::ExpressiveEffects);
-  clockOpacity_.animateTo(0.f, kExitDurationSec, CurveId::ExpressiveEffects);
-  toolbarOffsetSp_.target = 0.f;
-  clockOffsetSp_.target = 0.f;
-  exitDrift_.startFromTo(0.f, 1.f, kExitDurationSec, CurveId::ExpressiveEffects);
 }
 
 void Scene::wake(double now) {
@@ -465,14 +460,12 @@ void Scene::wake(double now) {
 void Scene::stepAll(float dt) {
   if (unlocking_)
     unlockElapsed_ += dt;
-  if (started_ && !unlocking_ && enterElapsed_ < kEnterDurationSec)
+  if (started_ && !unlocking_ && enterElapsed_ < kEnterDurationSec) {
     enterElapsed_ = std::min(kEnterDurationSec, enterElapsed_ + dt);
+    if (enterElapsed_ >= kEnterToolbarStagger)
+      toolbarOffsetSp_.target = 0.f;
+  }
 
-  toolbarOpacity_.advance(dt);
-  blurT_.advance(dt);
-  scrimT_.advance(dt);
-  clockOpacity_.advance(dt);
-  exitDrift_.advance(dt);
   hourAngleDeg_.advance(dt);
   minuteAngleDeg_.advance(dt);
   shake_.advance(dt);
@@ -501,6 +494,7 @@ void Scene::stepAll(float dt) {
     groupStartSp_.step(sub);
     toolbarOffsetSp_.step(sub);
     clockOffsetSp_.step(sub);
+    clockScaleSp_.step(sub);
     springRem -= sub;
   }
   if (cfg_.cookie.constantlyRotate && started_ && !unlocking_) {
@@ -551,17 +545,15 @@ bool Scene::active() const {
     return true;
   if (cfg_.cookie.constantlyRotate)
     return true;
-  const Tween *ts[] = {&toolbarOpacity_, &blurT_,       &scrimT_,       &clockOpacity_,
-                       &exitDrift_,     &hourAngleDeg_, &minuteAngleDeg_};
-  for (auto *t : ts)
-    if (t->running)
-      return true;
+  if (hourAngleDeg_.running || minuteAngleDeg_.running)
+    return true;
   for (const auto &b : buttons_) {
     if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
       return true;
   }
   if (!pillSpring_.settled(0.01f) || !groupStartSp_.settled(0.02f) ||
-      !toolbarOffsetSp_.settled(0.02f) || !clockOffsetSp_.settled(0.02f))
+      !toolbarOffsetSp_.settled(0.02f) || !clockOffsetSp_.settled(0.02f) ||
+      !clockScaleSp_.settled(0.001f))
     return true;
   for (const auto &s : slots_) {
     if (s.dying || s.opacity.running || s.colorT.running || s.death.running ||
@@ -579,41 +571,101 @@ double Scene::nextDeadline() const {
   return -1.0;
 }
 
-float Scene::blurAmount() const {
-  if (!cfg_.blurEnable)
-    return 0.f;
-  return std::clamp(blurT_.val, 0.f, 1.f);
-}
-
-float Scene::scrimAlpha() const {
-  return std::clamp(cfg_.veilOpacity, 0.f, 0.9f) * clamp01(scrimT_.val);
-}
-
-float Scene::zoom() const {
-  // Wallpaper stays 1:1 during enter and exit so it lines up with the desktop.
-  return 1.f;
-}
-
 float Scene::enterProgress() const {
   if (kEnterDurationSec <= 0.f)
     return 1.f;
   return clamp01(enterElapsed_ / kEnterDurationSec);
 }
 
+float Scene::exitProgress() const {
+  if (!unlocking_)
+    return 0.f;
+  if (kExitDurationSec <= 0.f)
+    return 1.f;
+  return clamp01(unlockElapsed_ / kExitDurationSec);
+}
+
+float Scene::enterTimeline() const {
+  return clamp01(evalCurve(CurveId::ExpressiveEffects, enterProgress()));
+}
+
+float Scene::exitTimeline() const {
+  return smooth01(exitProgress());
+}
+
+float Scene::blurAmount() const {
+  if (!cfg_.blurEnable || !started_)
+    return 0.f;
+  if (unlocking_)
+    return clamp01(exitStartBlur_ * (1.f - exitTimeline()));
+  return enterTimeline();
+}
+
+float Scene::scrimAlpha() const {
+  if (!started_)
+    return 0.f;
+  const float veil = std::clamp(cfg_.veilOpacity, 0.f, 0.9f);
+  if (unlocking_)
+    return clamp01(exitStartScrimAlpha_ * (1.f - exitTimeline()));
+  return veil * enterTimeline();
+}
+
+float Scene::zoom() const {
+  // Background stays 1:1 during enter and exit so it lines up with the desktop.
+  return 1.f;
+}
+
+float Scene::wallpaperMix() const {
+  if (!started_)
+    return 1.f;
+  if (unlocking_)
+    return clamp01(exitStartWallpaperMix_ * (1.f - exitTimeline()));
+  return smooth01(enterProgress());
+}
+
 float Scene::wallpaperScale() const { return 1.f; }
 
-float Scene::clockAlpha() const { return std::clamp(clockOpacity_.val, 0.f, 1.f); }
+float Scene::clockAlpha() const {
+  if (!started_)
+    return 0.f;
+  if (unlocking_)
+    return clamp01(exitStartClockAlpha_ * (1.f - exitTimeline()));
+  return enterTimeline();
+}
 
-float Scene::clockScale() const { return 1.f; }
+float Scene::clockScale() const {
+  if (unlocking_)
+    return exitStartClockScale_ + (kExitClockScale - exitStartClockScale_) * exitTimeline();
+  float s = std::isfinite(clockScaleSp_.x) ? clockScaleSp_.x : 1.f;
+  return s;
+}
 
 float Scene::clockOffsetY() const {
-  return clockOffsetSp_.x - kExitLiftPx * clamp01(exitDrift_.val);
+  if (unlocking_)
+    return exitStartClockOffset_ +
+           (kExitClockOffsetPx - exitStartClockOffset_) * exitTimeline();
+  float y = std::isfinite(clockOffsetSp_.x) ? clockOffsetSp_.x : kEnterClockOffsetPx;
+  return y;
 }
 
 float Scene::toolbarScale() const { return 1.f; }
 
 float Scene::toolbarOffsetY() const {
-  return toolbarOffsetSp_.x - kExitLiftPx * clamp01(exitDrift_.val);
+  if (unlocking_)
+    return exitStartToolbarOffset_ +
+           (kExitToolbarOffsetPx - exitStartToolbarOffset_) * exitTimeline();
+  float y = std::isfinite(toolbarOffsetSp_.x) ? toolbarOffsetSp_.x : kEnterToolbarOffsetPx;
+  return y;
+}
+
+float Scene::toolbarOpacity() const {
+  if (!started_)
+    return 0.f;
+  if (unlocking_)
+    return clamp01(exitStartToolbarAlpha_ * (1.f - exitTimeline()));
+  const float span = std::max(1e-4f, kEnterDurationSec - kEnterToolbarStagger);
+  const float p = clamp01((enterElapsed_ - kEnterToolbarStagger) / span);
+  return clamp01(evalCurve(CurveId::ExpressiveEffects, p));
 }
 
 float Scene::pillWidth() const {
