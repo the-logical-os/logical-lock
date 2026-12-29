@@ -63,6 +63,18 @@ add_custom_command(
     DEPENDS "${LOCK_XML}"
     COMMENT "Generating ext-session-lock-v1 bindings")
 
+set(SCREENCOPY_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-screencopy-unstable-v1.xml")
+if(NOT EXISTS "${SCREENCOPY_XML}")
+    message(FATAL_ERROR "vendored protocols/wlr-screencopy-unstable-v1.xml missing")
+endif()
+add_custom_command(
+    OUTPUT "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
+           "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${SCREENCOPY_XML}" "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${SCREENCOPY_XML}" "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+    DEPENDS "${SCREENCOPY_XML}"
+    COMMENT "Generating wlr-screencopy-unstable-v1 bindings")
+
 set(OPTIONAL_PROTO_SOURCES "")
 set(HAS_FRACTIONAL_SCALE OFF)
 set(VIEWPORTER_XML "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml")
@@ -110,6 +122,8 @@ target_compile_options(logical_lock_core PRIVATE ${WARN})
 add_executable(logical-lock
     "${GEN_DIR}/ext-session-lock-v1-protocol.c"
     "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
+    "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+    "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
     ${OPTIONAL_PROTO_SOURCES}
     src/gl_util.cpp
     src/text_raster.cpp

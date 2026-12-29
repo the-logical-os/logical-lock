@@ -21,6 +21,7 @@
 struct ext_session_lock_manager_v1;
 struct ext_session_lock_v1;
 struct ext_session_lock_surface_v1;
+struct zwlr_screencopy_manager_v1;
 struct wp_viewporter;
 struct wp_viewport;
 struct wp_fractional_scale_manager_v1;
@@ -93,6 +94,7 @@ private:
   void startWallpaperDecode();
   void stopWallpaperThread();
   void waitForWallpaperPreload();
+  void captureDesktops();
   void wakeAll();
   void requestDraw(Output *o);
   void draw(Output *o);
@@ -122,6 +124,7 @@ private:
   wl_pointer *ptr_ = nullptr;
   ext_session_lock_manager_v1 *lockMgr_ = nullptr;
   ext_session_lock_v1 *lock_ = nullptr;
+  zwlr_screencopy_manager_v1 *screencopyMgr_ = nullptr;
 #ifdef HAVE_FRACTIONAL_SCALE
   wp_viewporter *viewporter_ = nullptr;
   wp_fractional_scale_manager_v1 *fracScaleMgr_ = nullptr;

@@ -90,17 +90,26 @@ void main() {
 const char *kCompositeFS = R"(#version 300 es
 precision highp float;
 uniform sampler2D uWall;
+uniform sampler2D uDesk;
 uniform sampler2D uBlur1;
 uniform sampler2D uBlur2;
 uniform sampler2D uBlur3;
 uniform sampler2D uBlur4;
 uniform sampler2D uBlur5;
+uniform sampler2D uDeskBlur1;
+uniform sampler2D uDeskBlur2;
+uniform sampler2D uDeskBlur3;
+uniform sampler2D uDeskBlur4;
+uniform sampler2D uDeskBlur5;
 uniform vec2 uWallCover;
+uniform vec2 uDeskCover;
 uniform float uZoom;
 uniform float uBlurAmt;
 uniform float uNumLevels;
+uniform float uDeskLevels;
 uniform float uHasWall;
-uniform float uHasBlur;
+uniform float uHasDesk;
+uniform float uWallMix;  // 0 = captured live desktop, 1 = wallpaper
 uniform vec4 uVeil;      // Background.qml colLayer0Base + veil alpha
 uniform vec3 uBase;      // Fallback tonal gradient base
 uniform vec3 uBaseAccent;// Fallback tonal gradient accent
@@ -108,18 +117,36 @@ uniform vec2 uRes;
 in vec2 vUv;
 out vec4 o;
 
-vec3 wallLevel(int idx, vec2 c) {
+vec3 pickLevel(int idx, vec2 c, sampler2D sharp, sampler2D b1, sampler2D b2,
+               sampler2D b3, sampler2D b4, sampler2D b5, vec2 cover) {
   if (idx <= 0)
-    return texture(uWall, (c - 0.5) * uWallCover + 0.5).rgb;
+    return texture(sharp, (c - 0.5) * cover + 0.5).rgb;
   if (idx == 1)
-    return texture(uBlur1, c).rgb;
+    return texture(b1, c).rgb;
   if (idx == 2)
-    return texture(uBlur2, c).rgb;
+    return texture(b2, c).rgb;
   if (idx == 3)
-    return texture(uBlur3, c).rgb;
+    return texture(b3, c).rgb;
   if (idx == 4)
-    return texture(uBlur4, c).rgb;
-  return texture(uBlur5, c).rgb;
+    return texture(b4, c).rgb;
+  return texture(b5, c).rgb;
+}
+
+vec3 evalLayer(vec2 c, sampler2D sharp, sampler2D b1, sampler2D b2, sampler2D b3,
+               sampler2D b4, sampler2D b5, vec2 cover, float levels) {
+  if (levels > 0.5) {
+    // Continuous progression through the pre-rendered pyramid: interpolate
+    // adjacent blur levels with the fractional level position, never step.
+    float l = clamp(uBlurAmt, 0.0, 1.0) * levels;
+    float li = floor(l);
+    float f = l - li;
+    int i0 = int(li);
+    int i1 = min(i0 + 1, int(levels + 0.5));
+    vec3 a = pickLevel(i0, c, sharp, b1, b2, b3, b4, b5, cover);
+    vec3 b = pickLevel(i1, c, sharp, b1, b2, b3, b4, b5, cover);
+    return mix(a, b, f);
+  }
+  return texture(sharp, (c - 0.5) * cover + 0.5).rgb;
 }
 
 void main() {
@@ -131,25 +158,16 @@ void main() {
   vec3 fallback = mix(uBaseAccent, uBase, smoothstep(0.0, 1.25, dist));
   fallback = mix(fallback, uBase * 0.85, clamp(vUv.y * 0.35, 0.0, 0.35));
 
-  vec3 wallCol = vec3(0.0);
-  if (uHasWall > 0.5) {
-    if (uHasBlur > 0.5 && uNumLevels > 0.5) {
-      // Continuous progression through the pre-rendered pyramid: interpolate
-      // adjacent blur levels with the fractional level position, never step.
-      float l = clamp(uBlurAmt, 0.0, 1.0) * uNumLevels;
-      float li = floor(l);
-      float f = l - li;
-      int i0 = int(li);
-      int i1 = min(i0 + 1, int(uNumLevels + 0.5));
-      vec3 a = wallLevel(i0, c);
-      vec3 b = wallLevel(i1, c);
-      wallCol = mix(a, b, f);
-    } else {
-      wallCol = texture(uWall, (c - 0.5) * uWallCover + 0.5).rgb;
-    }
+  vec3 bg = fallback;
+  if (uHasWall > 0.5)
+    bg = evalLayer(c, uWall, uBlur1, uBlur2, uBlur3, uBlur4, uBlur5, uWallCover,
+                   uNumLevels);
+  if (uHasDesk > 0.5) {
+    vec3 desk = evalLayer(c, uDesk, uDeskBlur1, uDeskBlur2, uDeskBlur3, uDeskBlur4,
+                          uDeskBlur5, uDeskCover, uDeskLevels);
+    bg = mix(desk, bg, clamp(uWallMix, 0.0, 1.0));
   }
-  vec3 col = mix(fallback, wallCol, uHasWall);
-  col = mix(col, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
+  vec3 col = mix(bg, uVeil.rgb, clamp(uVeil.a, 0.0, 1.0));
   o = vec4(col, 1.0);
 }
 )";
@@ -713,6 +731,16 @@ void BlurChain::destroy() {
 
 void OutputGL::destroy() {
   wallBlur.destroy();
+  deskBlur.destroy();
+  if (deskTex) {
+    glDeleteTextures(1, &deskTex);
+    deskTex = 0;
+  }
+  deskW = deskH = 0;
+  deskGen = 0;
+  pendingDesk.clear();
+  pendingDesk.shrink_to_fit();
+  pendingDeskW = pendingDeskH = 0;
 
   for (TextTex *t :
        {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dateWeekday, &dateShort,
@@ -909,6 +937,8 @@ void Renderer::prepareBackground(OutputGL &out, int W, int H, float scale, bool 
     return;
   if (!pendingWall_.empty())
     uploadWallpaper();
+  if (!out.pendingDesk.empty())
+    uploadDesktop(out);
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
   if (hasWall && blurEnable) {
     const bool stale = out.wallBlur.levels == 0 || out.wallBlur.outW != W ||
@@ -920,10 +950,55 @@ void Renderer::prepareBackground(OutputGL &out, int W, int H, float scale, bool 
   } else if (out.wallBlur.levels > 0) {
     out.wallBlur.destroy();
   }
+  const bool hasDesk = out.deskTex != 0 && out.deskW > 0 && out.deskH > 0;
+  if (hasDesk && blurEnable) {
+    const bool stale = out.deskBlur.levels == 0 || out.deskBlur.outW != W ||
+                       out.deskBlur.outH != H || out.deskBlur.generation != out.deskGen ||
+                       std::fabs(out.deskBlur.radius - 100.f) > 0.5f;
+    if (stale &&
+        !buildBlurChain(out.deskBlur, out.deskTex, out.deskW, out.deskH, W, H, scale,
+                        out.deskGen))
+      std::fprintf(stderr, "logical-lock: desktop blur pyramid build failed for %dx%d\n", W,
+                   H);
+  } else if (out.deskBlur.levels > 0) {
+    out.deskBlur.destroy();
+  }
   if (!hasWall && wallTex_ != 0) {
     glDeleteTextures(1, &wallTex_);
     wallTex_ = 0;
   }
+}
+
+void Renderer::setDesktopCapture(OutputGL &out, std::vector<uint8_t> &&rgba, int w, int h) {
+  if (w <= 0 || h <= 0 || rgba.size() < size_t(w) * size_t(h) * 4) {
+    out.pendingDesk.clear();
+    out.pendingDeskW = out.pendingDeskH = 0;
+    return;
+  }
+  out.pendingDesk = std::move(rgba);
+  out.pendingDeskW = w;
+  out.pendingDeskH = h;
+  ++out.deskGen;
+}
+
+void Renderer::uploadDesktop(OutputGL &out) {
+  if (out.pendingDesk.empty() || out.pendingDeskW <= 0 || out.pendingDeskH <= 0)
+    return;
+  if (!out.deskTex)
+    glGenTextures(1, &out.deskTex);
+  glBindTexture(GL_TEXTURE_2D, out.deskTex);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, out.pendingDeskW, out.pendingDeskH, 0, GL_RGBA,
+               GL_UNSIGNED_BYTE, out.pendingDesk.data());
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  out.deskW = out.pendingDeskW;
+  out.deskH = out.pendingDeskH;
+  out.pendingDesk.clear();
+  out.pendingDesk.shrink_to_fit();
+  out.pendingDeskW = out.pendingDeskH = 0;
 }
 
 void Renderer::uploadWallpaper() {
@@ -1155,37 +1230,57 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
 
   prepareBackground(out, W, H, scale, cfg.blurEnable);
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
+  const bool hasDesk = out.deskTex != 0 && out.deskW > 0 && out.deskH > 0;
 
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, W, H);
   glDisable(GL_BLEND);
 
-  // ---- background composite (progressive Dual-Kawase blur + veil) ----
-  const bool hasBlur = hasWall && cfg.blurEnable && out.wallBlur.levels > 0;
+  // ---- background composite (progressive Dual-Kawase blur + desktop/wall crossfade + veil) ----
+  const bool hasWallBlur = hasWall && cfg.blurEnable && out.wallBlur.levels > 0;
+  const bool hasDeskBlur = hasDesk && cfg.blurEnable && out.deskBlur.levels > 0;
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, hasWall ? wallTex_ : 0);
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, hasDesk ? out.deskTex : 0);
   for (int i = 0; i < BlurChain::kMaxLevels; ++i) {
-    glActiveTexture(GL_TEXTURE1 + i);
-    GLuint tex = hasBlur && i < out.wallBlur.levels ? out.wallBlur.lvl[i].tex : 0;
+    glActiveTexture(GL_TEXTURE2 + i);
+    GLuint tex = hasWallBlur && i < out.wallBlur.levels ? out.wallBlur.lvl[i].tex : 0;
+    glBindTexture(GL_TEXTURE_2D, tex);
+  }
+  for (int i = 0; i < BlurChain::kMaxLevels; ++i) {
+    glActiveTexture(GL_TEXTURE2 + BlurChain::kMaxLevels + i);
+    GLuint tex = hasDeskBlur && i < out.deskBlur.levels ? out.deskBlur.lvl[i].tex : 0;
     glBindTexture(GL_TEXTURE_2D, tex);
   }
   glActiveTexture(GL_TEXTURE0);
   glUseProgram(pComp_);
   setU1i(pComp_, "uWall", 0);
+  setU1i(pComp_, "uDesk", 1);
+  static const char *kWallBlurNames[BlurChain::kMaxLevels] = {"uBlur1", "uBlur2", "uBlur3",
+                                                              "uBlur4", "uBlur5"};
+  static const char *kDeskBlurNames[BlurChain::kMaxLevels] = {"uDeskBlur1", "uDeskBlur2",
+                                                              "uDeskBlur3", "uDeskBlur4",
+                                                              "uDeskBlur5"};
   for (int i = 0; i < BlurChain::kMaxLevels; ++i) {
-    const char *name = i == 0 ? "uBlur1" : i == 1 ? "uBlur2" : i == 2 ? "uBlur3"
-                       : i == 3 ? "uBlur4" : "uBlur5";
-    setU1i(pComp_, name, 1 + i);
+    setU1i(pComp_, kWallBlurNames[i], 2 + i);
+    setU1i(pComp_, kDeskBlurNames[i], 2 + BlurChain::kMaxLevels + i);
   }
   float cx = 1.f, cy = 1.f;
   if (hasWall)
     coverFor(wallW_, wallH_, W, H, cx, cy);
   setU2(pComp_, "uWallCover", cx, cy);
+  float dcx = 1.f, dcy = 1.f;
+  if (hasDesk)
+    coverFor(out.deskW, out.deskH, W, H, dcx, dcy);
+  setU2(pComp_, "uDeskCover", dcx, dcy);
   setU1(pComp_, "uZoom", S.zoom());
   setU1(pComp_, "uBlurAmt", S.blurAmount());
-  setU1(pComp_, "uNumLevels", hasBlur ? float(out.wallBlur.levels) : 0.f);
+  setU1(pComp_, "uNumLevels", hasWallBlur ? float(out.wallBlur.levels) : 0.f);
+  setU1(pComp_, "uDeskLevels", hasDeskBlur ? float(out.deskBlur.levels) : 0.f);
   setU1(pComp_, "uHasWall", hasWall ? 1.f : 0.f);
-  setU1(pComp_, "uHasBlur", hasBlur ? 1.f : 0.f);
+  setU1(pComp_, "uHasDesk", hasDesk ? 1.f : 0.f);
+  setU1(pComp_, "uWallMix", S.wallpaperMix());
   setU4(pComp_, "uVeil", ac.colLayer0Base.r, ac.colLayer0Base.g, ac.colLayer0Base.b, S.scrimAlpha());
   glUniform3f(glGetUniformLocation(pComp_, "uBase"), pal.background.r, pal.background.g,
               pal.background.b);

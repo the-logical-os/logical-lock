@@ -83,6 +83,13 @@ struct OutputGL {
   static constexpr int kMaxBorderChars = 16;
 
   BlurChain wallBlur;
+  // One-shot captured live desktop for this output (enter/exit background).
+  GLuint deskTex = 0;
+  int deskW = 0, deskH = 0;
+  uint64_t deskGen = 0;
+  std::vector<uint8_t> pendingDesk;
+  int pendingDeskW = 0, pendingDeskH = 0;
+  BlurChain deskBlur;
 
   // Clock & status textures
   TextTex clockTime, clockHour, clockMin, clockAmPm, dateLong, dateWeekday, dateShort;
@@ -122,6 +129,9 @@ public:
 
   void setWallpaper(std::vector<uint8_t> &&rgba, int w, int h);
   bool hasWallpaper() const { return wallW_ > 0; }
+  // Supplies a captured live-desktop frame for an output. The GL texture and
+  // blur pyramid are uploaded lazily while that output's context is current.
+  void setDesktopCapture(OutputGL &out, std::vector<uint8_t> &&rgba, int w, int h);
   // Uploads the pending wallpaper texture and builds the blur pyramid for this
   // output. Call before starting the enter timer/first frame so no fallback flashes.
   void prepareBackground(OutputGL &out, int W, int H, float scale, bool blurEnable);
@@ -131,6 +141,7 @@ public:
 private:
   void destroyGLObjects();
   void uploadWallpaper();
+  void uploadDesktop(OutputGL &out);
   bool buildBlurChain(BlurChain &chain, GLuint srcTex, int srcW, int srcH, int W, int H,
                       float scale, uint64_t generation);
   void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip,

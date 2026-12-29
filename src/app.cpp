@@ -27,6 +27,7 @@
 #include <fstream>
 
 #include "ext-session-lock-v1-client-protocol.h"
+#include "wlr-screencopy-unstable-v1-client-protocol.h"
 #ifdef HAVE_FRACTIONAL_SCALE
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -213,6 +214,189 @@ bool spawnDetachedPower(const char *action) {
   return true;
 }
 
+// One-shot wlr-screencopy job used to grab the live desktop right before the
+// lock surface is activated, so enter/exit can blend from the real desktop.
+struct CaptureJob {
+  wl_shm *shm = nullptr;
+  Output *output = nullptr;
+  zwlr_screencopy_frame_v1 *frame = nullptr;
+  wl_buffer *buffer = nullptr;
+  void *map = nullptr;
+  size_t mapSize = 0;
+  uint32_t format = 0, width = 0, height = 0, stride = 0;
+  bool yInvert = false;
+  bool copySent = false;
+  bool ready = false;
+  bool failed = false;
+};
+
+bool captureFormatSupported(uint32_t format) {
+  switch (format) {
+  case WL_SHM_FORMAT_ARGB8888:
+  case WL_SHM_FORMAT_XRGB8888:
+  case WL_SHM_FORMAT_ABGR8888:
+  case WL_SHM_FORMAT_XBGR8888:
+  case WL_SHM_FORMAT_RGBA8888:
+  case WL_SHM_FORMAT_RGBX8888:
+  case WL_SHM_FORMAT_BGRA8888:
+  case WL_SHM_FORMAT_BGRX8888:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool convertCaptureToRgba(const CaptureJob &job, std::vector<uint8_t> &out) {
+  if (!job.map || job.mapSize == 0 || job.width == 0 || job.height == 0 ||
+      uint64_t(job.stride) < uint64_t(job.width) * 4 ||
+      job.mapSize < size_t(job.stride) * size_t(job.height))
+    return false;
+  int rIdx = 0, gIdx = 1, bIdx = 2;
+  switch (job.format) {
+  case WL_SHM_FORMAT_ARGB8888:
+  case WL_SHM_FORMAT_XRGB8888:
+    // DRM little-endian word A/X:R:G:B -> memory bytes B,G,R,A/X
+    rIdx = 2;
+    gIdx = 1;
+    bIdx = 0;
+    break;
+  case WL_SHM_FORMAT_ABGR8888:
+  case WL_SHM_FORMAT_XBGR8888:
+    // DRM little-endian word A/X:B:G:R -> memory bytes R,G,B,A/X
+    rIdx = 0;
+    gIdx = 1;
+    bIdx = 2;
+    break;
+  case WL_SHM_FORMAT_RGBA8888:
+  case WL_SHM_FORMAT_RGBX8888:
+    // DRM little-endian word R:G:B:A/X -> memory bytes A/X,B,G,R
+    rIdx = 3;
+    gIdx = 2;
+    bIdx = 1;
+    break;
+  case WL_SHM_FORMAT_BGRA8888:
+  case WL_SHM_FORMAT_BGRX8888:
+    // DRM little-endian word B:G:R:A/X -> memory bytes A/X,R,G,B
+    rIdx = 1;
+    gIdx = 2;
+    bIdx = 3;
+    break;
+  default:
+    return false;
+  }
+  out.resize(size_t(job.width) * size_t(job.height) * 4);
+  const uint8_t *base = static_cast<const uint8_t *>(job.map);
+  for (uint32_t y = 0; y < job.height; ++y) {
+    uint32_t sy = job.yInvert ? (job.height - 1 - y) : y;
+    const uint8_t *src = base + size_t(sy) * job.stride;
+    uint8_t *dst = out.data() + size_t(y) * job.width * 4;
+    for (uint32_t x = 0; x < job.width; ++x) {
+      const uint8_t *p = src + size_t(x) * 4;
+      dst[size_t(x) * 4 + 0] = p[rIdx];
+      dst[size_t(x) * 4 + 1] = p[gIdx];
+      dst[size_t(x) * 4 + 2] = p[bIdx];
+      dst[size_t(x) * 4 + 3] = 255;
+    }
+  }
+  return true;
+}
+
+void freeCaptureJob(CaptureJob &job) {
+  if (job.frame) {
+    zwlr_screencopy_frame_v1_destroy(job.frame);
+    job.frame = nullptr;
+  }
+  if (job.buffer) {
+    wl_buffer_destroy(job.buffer);
+    job.buffer = nullptr;
+  }
+  if (job.map) {
+    munmap(job.map, job.mapSize);
+    job.map = nullptr;
+    job.mapSize = 0;
+  }
+}
+
+void screencopyBuffer(void *d, zwlr_screencopy_frame_v1 *frame, uint32_t format, uint32_t width,
+                      uint32_t height, uint32_t stride) {
+  auto *job = static_cast<CaptureJob *>(d);
+  if (!job || job->copySent || job->ready || job->failed)
+    return;
+  const uint64_t size64 = uint64_t(stride) * uint64_t(height);
+  if (width == 0 || height == 0 || width > 16384 || height > 16384 ||
+      uint64_t(stride) < uint64_t(width) * 4 || size64 == 0 || size64 > 0x7fffffffULL ||
+      !captureFormatSupported(format) || !job->shm) {
+    job->failed = true;
+    return;
+  }
+  const size_t size = size_t(size64);
+  int fd = memfd_create("logical-lock-capture", MFD_CLOEXEC);
+  if (fd < 0 || ftruncate(fd, off_t(size)) != 0) {
+    if (fd >= 0)
+      close(fd);
+    job->failed = true;
+    return;
+  }
+  void *map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (map == MAP_FAILED) {
+    close(fd);
+    job->failed = true;
+    return;
+  }
+  wl_shm_pool *pool = wl_shm_create_pool(job->shm, fd, int32_t(size));
+  if (!pool) {
+    munmap(map, size);
+    close(fd);
+    job->failed = true;
+    return;
+  }
+  wl_buffer *buffer =
+      wl_shm_pool_create_buffer(pool, 0, int32_t(width), int32_t(height), int32_t(stride), format);
+  wl_shm_pool_destroy(pool);
+  close(fd);
+  if (!buffer) {
+    munmap(map, size);
+    job->failed = true;
+    return;
+  }
+  job->buffer = buffer;
+  job->map = map;
+  job->mapSize = size;
+  job->format = format;
+  job->width = width;
+  job->height = height;
+  job->stride = stride;
+  job->copySent = true;
+  zwlr_screencopy_frame_v1_copy(frame, buffer);
+}
+
+void screencopyFlags(void *d, zwlr_screencopy_frame_v1 *, uint32_t flags) {
+  auto *job = static_cast<CaptureJob *>(d);
+  if (job)
+    job->yInvert = (flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+}
+
+void screencopyReady(void *d, zwlr_screencopy_frame_v1 *, uint32_t, uint32_t, uint32_t) {
+  auto *job = static_cast<CaptureJob *>(d);
+  if (job && !job->failed)
+    job->ready = true;
+}
+
+void screencopyFailed(void *d, zwlr_screencopy_frame_v1 *) {
+  auto *job = static_cast<CaptureJob *>(d);
+  if (job)
+    job->failed = true;
+}
+
+void screencopyDamage(void *, zwlr_screencopy_frame_v1 *, uint32_t, uint32_t, uint32_t, uint32_t) {
+}
+void screencopyLinuxDmabuf(void *, zwlr_screencopy_frame_v1 *, uint32_t, uint32_t, uint32_t) {}
+void screencopyBufferDone(void *, zwlr_screencopy_frame_v1 *) {}
+const zwlr_screencopy_frame_v1_listener screencopyFrameL{
+    screencopyBuffer,  screencopyFlags,       screencopyReady,
+    screencopyFailed,  screencopyDamage,      screencopyLinuxDmabuf,
+    screencopyBufferDone};
+
 } // namespace
 
 // ------------------------------------------------------------------ lifecycle
@@ -263,6 +447,10 @@ App::~App() {
   if (lockMgr_) {
     ext_session_lock_manager_v1_destroy(lockMgr_);
     lockMgr_ = nullptr;
+  }
+  if (screencopyMgr_) {
+    zwlr_screencopy_manager_v1_destroy(screencopyMgr_);
+    screencopyMgr_ = nullptr;
   }
   if (shm_) {
     wl_shm_destroy(shm_);
@@ -340,6 +528,10 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
   } else if (i == ext_session_lock_manager_v1_interface.name && !lockMgr_) {
     lockMgr_ = static_cast<ext_session_lock_manager_v1 *>(
         wl_registry_bind(r, name, &ext_session_lock_manager_v1_interface, 1));
+  } else if (i == zwlr_screencopy_manager_v1_interface.name && !screencopyMgr_) {
+    // Bind v1 so wl_shm buffer events are guaranteed for one-shot capture.
+    screencopyMgr_ = static_cast<zwlr_screencopy_manager_v1 *>(
+        wl_registry_bind(r, name, &zwlr_screencopy_manager_v1_interface, 1));
 #ifdef HAVE_FRACTIONAL_SCALE
   } else if (i == wp_viewporter_interface.name && !viewporter_) {
     viewporter_ = static_cast<wp_viewporter *>(
@@ -640,6 +832,114 @@ void App::waitForWallpaperPreload() {
   else
     renderer_.setWallpaper({}, 0, 0);
   wallW_ = wallH_ = 0;
+}
+
+void App::captureDesktops() {
+  if (!screencopyMgr_ || !shm_ || !dpy_) {
+    LLOG("screencopy unavailable (%s); using wallpaper fallback",
+         !screencopyMgr_ ? "zwlr_screencopy_manager_v1 not advertised" : "wl_shm missing");
+    return;
+  }
+  std::vector<std::unique_ptr<CaptureJob>> jobs;
+  for (auto &o : outputs_) {
+    if (!o || !o->wl)
+      continue;
+    auto job = std::make_unique<CaptureJob>();
+    job->shm = shm_;
+    job->output = o.get();
+    job->frame = zwlr_screencopy_manager_v1_capture_output(screencopyMgr_, 0, o->wl);
+    if (!job->frame) {
+      LLOG("screencopy: capture_output failed for output %u", o->name);
+      continue;
+    }
+    zwlr_screencopy_frame_v1_add_listener(job->frame, &screencopyFrameL, job.get());
+    jobs.push_back(std::move(job));
+  }
+  if (jobs.empty()) {
+    LLOG("screencopy: no outputs captured; using wallpaper fallback");
+    return;
+  }
+
+  auto allDone = [&]() {
+    for (const auto &j : jobs)
+      if (!j->ready && !j->failed)
+        return false;
+    return true;
+  };
+  const double deadline = nowSeconds() + 0.5;
+  wl_display_flush(dpy_);
+  while (!allDone()) {
+    double rem = deadline - nowSeconds();
+    if (rem <= 0.0) {
+      LLOG("screencopy: timed out waiting for frame copy");
+      break;
+    }
+    bool prepared = false;
+    for (;;) {
+      if (wl_display_prepare_read(dpy_) == 0) {
+        prepared = true;
+        break;
+      }
+      if (wl_display_dispatch_pending(dpy_) < 0)
+        break;
+      if (allDone())
+        break;
+    }
+    if (allDone())
+      break;
+    if (!prepared) {
+      LLOG("screencopy: failed to prepare display read");
+      break;
+    }
+    if (wl_display_flush(dpy_) < 0 && errno != EAGAIN) {
+      wl_display_cancel_read(dpy_);
+      LLOG("screencopy: wl_display_flush failed");
+      break;
+    }
+    pollfd p{wl_display_get_fd(dpy_), POLLIN, 0};
+    int timeoutMs = std::max(1, int(std::ceil(rem * 1000.0)));
+    int rc = 0;
+    do {
+      rc = poll(&p, 1, timeoutMs);
+    } while (rc < 0 && errno == EINTR);
+    if (rc > 0 && (p.revents & POLLIN)) {
+      if (wl_display_read_events(dpy_) < 0) {
+        LLOG("screencopy: wl_display_read_events failed");
+        break;
+      }
+      if (wl_display_dispatch_pending(dpy_) < 0)
+        break;
+    } else {
+      wl_display_cancel_read(dpy_);
+      if (rc == 0)
+        LLOG("screencopy: timed out waiting for frame copy");
+      else
+        LLOG("screencopy: Wayland socket error while capturing");
+      break;
+    }
+  }
+
+  int captured = 0;
+  for (auto &jw : jobs) {
+    CaptureJob &job = *jw;
+    if (job.ready && !job.failed) {
+      std::vector<uint8_t> rgba;
+      if (convertCaptureToRgba(job, rgba) && job.output) {
+        renderer_.setDesktopCapture(job.output->gl, std::move(rgba), int(job.width),
+                                    int(job.height));
+        ++captured;
+        LLOG("screencopy: captured output %u (%ux%u fmt=0x%x%s)", job.output->name, job.width,
+             job.height, job.format, job.yInvert ? ", y_invert" : "");
+      } else {
+        LLOG("screencopy: frame conversion failed for output %u",
+             job.output ? job.output->name : 0u);
+      }
+    } else {
+      LLOG("screencopy: capture failed for output %u", job.output ? job.output->name : 0u);
+    }
+    freeCaptureJob(job);
+  }
+  LLOG("screencopy: %d/%zu output frame(s) ready", captured, jobs.size());
 }
 
 void App::startWallpaperDecode() {
@@ -1669,6 +1969,9 @@ int App::run() {
   // Ensure wallpaper pixels are decoded before locking/frame 0 so the dark
   // fallback gradient never flashes while waiting for image loading.
   waitForWallpaperPreload();
+  // Grab one live-desktop frame per output right before activating the lock so
+  // the enter/exit transitions can blend from what the user actually saw.
+  captureDesktops();
 
   // 5. All critical checks succeeded — acquire session lock now.
   LLOG("startup: acquiring ext_session_lock_v1");
