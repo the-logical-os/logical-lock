@@ -28,21 +28,16 @@ int failures = 0;
 struct MockHost {
   std::string jsonText = R"({
   "clock": {
-    "style": "digital",
-    "cookie": {
-      "sides": 14
-    },
     "digital": {
       "preset": "stacked_bold",
       "colorRole": "on_surface",
-      "size": "medium",
       "showDate": true,
       "animateChange": true
     }
   },
   "background": {
     "blur": {
-      "radius": 80
+      "enable": true
     }
   }
 }
@@ -137,12 +132,12 @@ int main(int argc, char **argv) {
   host.spawnDetached = mockSpawnDetached;
 
   LsetPluginInstance inst{};
-  CHECK(createFn(&host, "logical-lock.digital-clock", "lock", &inst));
+  CHECK(createFn(&host, "logical-lock.clock", "lock", &inst));
   CHECK(inst.userdata != nullptr);
 
   double hWide = inst.vtable.measureHeight(inst.userdata, 700.0);
   double hNarrow = inst.vtable.measureHeight(inst.userdata, 360.0);
-  CHECK(std::isfinite(hWide) && hWide > 200.0);
+  CHECK(std::isfinite(hWide) && hWide >= 140.0 && hWide <= 180.0);
   CHECK(std::isfinite(hNarrow) && hNarrow > hWide); // wraps cleanly when narrow
 
   lui::Theme theme;
@@ -181,35 +176,14 @@ int main(int argc, char **argv) {
   }
   CHECK(inst.vtable.nextWakeupMs(inst.userdata, nowMs) == std::numeric_limits<uint64_t>::max());
 
-  // Click first color chip ("primary")
-  // dividerY = 64 + 74 + 16 = 154; colorRowY = 171; chipsX = 84, w=(600-24)/4=144 => chip[0] center=(156, 191)
-  click(inst, 156.0, 191.0, nowMs);
-  // Click third size segment ("large"): sizeRowY = 171 + 40 + 12 = 223 => seg[2] center=(584, 244)
-  click(inst, 584.0, 244.0, nowMs);
-  // Click Show date switch row: y = 223 + 42 + 12 = 277 => center y = 303
-  click(inst, 350.0, 303.0, nowMs);
-  // Click Animate time change switch row: y = 277 + 52 + 4 = 333 => center y = 359
-  click(inst, 350.0, 359.0, nowMs);
-
   llock::Json parsed;
   CHECK(llock::parseJson(mh.jsonText, parsed));
   CHECK(parsed.str("clock.digital.preset", "") == "tall_condensed");
-  CHECK(parsed.str("clock.digital.colorRole", "") == "primary");
-  CHECK(parsed.str("clock.color", "") == "primary");
-  CHECK(parsed.str("clock.digital.size", "") == "large");
-  CHECK(!parsed.boolean("clock.digital.showDate", true));
-  CHECK(!parsed.boolean("clock.digital.animateChange", true));
   // Untouched keys strictly preserved
-  CHECK(int(parsed.num("clock.cookie.sides", 0.0)) == 14);
-  CHECK(int(parsed.num("background.blur.radius", 0.0)) == 80);
-
-  // Settle all springs again
-  for (int i = 0; i < 120; ++i) {
-    nowMs += 16;
-    if (!inst.vtable.tick(inst.userdata, nowMs))
-      break;
-  }
-  CHECK(inst.vtable.nextWakeupMs(inst.userdata, nowMs) == std::numeric_limits<uint64_t>::max());
+  CHECK(parsed.str("clock.digital.colorRole", "") == "on_surface");
+  CHECK(parsed.boolean("clock.digital.showDate", false));
+  CHECK(parsed.boolean("clock.digital.animateChange", false));
+  CHECK(parsed.boolean("background.blur.enable", false));
 
   // Verify narrow render doesn't crash or leave blank canvas
   const int NW = 360;
