@@ -22,7 +22,7 @@ inline constexpr SpringSpec effectsDefault{1600.f, 1.0f};
 inline constexpr SpringSpec effectsSlow{800.f, 1.0f};
 } // namespace motion
 
-// Global tuning derived from the animation preset / bounciness toggle.
+// Fixed expressive motion defaults derived from the lockscreen config.
 struct MotionProfile {
   float speed = 1.f;      // time multiplier
   float bounceBias = 0.f; // added to spatial damping ratio (>0 = less bounce)
@@ -32,24 +32,7 @@ struct MotionProfile {
 
   static MotionProfile from(const LockConfig &c) {
     MotionProfile m;
-    double sp = std::isfinite(c.speed) ? std::clamp(c.speed, 0.25, 3.0) : 1.0;
-    m.speed = float(sp);
-    m.animateBlur = c.blurAnimation;
-    m.morph = c.morphShapes;
-    switch (c.preset) {
-    case AnimPreset::Expressive: m.bounceBias = 0.f; break;
-    case AnimPreset::Balanced: m.bounceBias = 0.22f; break;
-    case AnimPreset::Minimal:
-      m.bounceBias = 0.6f;
-      m.spatialOvershoot = false;
-      m.morph = false;
-      m.speed *= 1.25f;
-      break;
-    }
-    if (!c.bouncy) {
-      m.bounceBias = std::max(m.bounceBias, 0.5f);
-      m.spatialOvershoot = false;
-    }
+    m.morph = c.materialShapeChars;
     return m;
   }
 };

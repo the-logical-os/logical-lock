@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -61,75 +60,44 @@ bool readJsonFile(const std::string &path, Json &j) {
   return readFileCapped(path, txt) && parseJson(txt, j) && j.type == Json::Obj;
 }
 
-std::string allowStr(const std::string &val, std::initializer_list<const char *> allowed,
-                     const std::string &fallback) {
-  for (const char *a : allowed)
-    if (val == a)
-      return val;
-  return fallback;
+bool is12HourFormat(const std::string &fmt) {
+  std::string lower;
+  lower.reserve(fmt.size());
+  for (unsigned char ch : fmt)
+    lower.push_back(static_cast<char>(std::tolower(ch)));
+  return lower.find('a') != std::string::npos || lower.find("12") != std::string::npos;
 }
 
 void syncAliases(LockConfig &c) {
-  c.morphShapes = c.materialShapeChars;
-  c.blurRadius = 100.f; // single tuned blur radius; legacy per-config radius is ignored
-  c.backgroundBlur = c.blurEnable ? 1.f : 0.f;
-  c.backgroundScrim = std::clamp(c.veilOpacity, 0.f, 0.9f);
   c.digital.preset = digitalClockPresetById(c.digital.preset).id;
-  c.digital.size = normalizeDigitalSize(c.digital.size);
   c.digital.colorRole = normalizeClockColorRole(c.digital.colorRole);
-  c.clockColorRole = c.digital.colorRole;
 }
 
-std::string sizeIdFromLegacyPx(double px) {
-  if (!std::isfinite(px))
-    return "medium";
-  if (px < 75.0)
-    return "small";
-  if (px > 115.0)
-    return "large";
-  return "medium";
-}
-
-void applyDigitalJson(const Json *dg, LockConfig &c, std::string_view legacyStyle) {
+void applyDigitalJson(const Json *dg, LockConfig &c) {
+  if (!dg || dg->type != Json::Obj)
+    return;
   bool hasPreset = false;
-  if (dg && dg->type == Json::Obj) {
-    if (const Json *pr = dg->find("preset"); pr && pr->type == Json::Str) {
-      c.digital.preset = digitalClockPresetById(pr->s).id;
-      hasPreset = true;
-    } else if (const Json *cp = dg->find("clockPreset"); cp && cp->type == Json::Str) {
-      c.digital.preset = digitalClockPresetById(cp->s).id;
-      hasPreset = true;
-    }
-    if (!hasPreset) {
-      if (!legacyStyle.empty() && isKnownDigitalPresetId(legacyStyle)) {
-        c.digital.preset = digitalClockPresetById(legacyStyle).id;
-      } else if (const Json *vert = dg->find("vertical"); vert && vert->type == Json::Bool) {
-        c.digital.preset = vert->b ? "stacked_bold" : "clean_geometric";
-      }
-    }
-    if (const Json *sz = dg->find("size"); sz && sz->type == Json::Str) {
-      c.digital.size = normalizeDigitalSize(sz->s);
-    } else if (const Json *fs = dg->path("font.size"); fs && fs->type == Json::Num) {
-      c.digital.size = sizeIdFromLegacyPx(fs->n);
-    }
-    if (const Json *cr = dg->find("colorRole"); cr && cr->type == Json::Str) {
-      c.digital.colorRole = normalizeClockColorRole(cr->s);
-    } else if (const Json *col = dg->find("color"); col && col->type == Json::Str) {
-      c.digital.colorRole = normalizeClockColorRole(col->s);
-    }
-    c.digital.showDate = dg->boolean("showDate", c.digital.showDate);
-    if (dg->find("animateChange"))
-      c.digital.animateChange = dg->boolean("animateChange", c.digital.animateChange);
-    else if (dg->find("animateTimeChange"))
-      c.digital.animateChange = dg->boolean("animateTimeChange", c.digital.animateChange);
-    if (const Json *fam = dg->path("font.family"); fam && fam->type == Json::Str) {
-      std::string cleaned = sanitizeTextField(fam->s, 128);
-      if (!cleaned.empty())
-        c.clockFont = cleaned;
-    }
-  } else if (!legacyStyle.empty() && isKnownDigitalPresetId(legacyStyle)) {
-    c.digital.preset = digitalClockPresetById(legacyStyle).id;
+  if (const Json *pr = dg->find("preset"); pr && pr->type == Json::Str) {
+    c.digital.preset = digitalClockPresetById(pr->s).id;
+    hasPreset = true;
+  } else if (const Json *cp = dg->find("clockPreset"); cp && cp->type == Json::Str) {
+    c.digital.preset = digitalClockPresetById(cp->s).id;
+    hasPreset = true;
   }
+  if (!hasPreset) {
+    if (const Json *vert = dg->find("vertical"); vert && vert->type == Json::Bool)
+      c.digital.preset = vert->b ? "stacked_bold" : "clean_geometric";
+  }
+  if (const Json *cr = dg->find("colorRole"); cr && cr->type == Json::Str)
+    c.digital.colorRole = normalizeClockColorRole(cr->s);
+  else if (const Json *col = dg->find("color"); col && col->type == Json::Str)
+    c.digital.colorRole = normalizeClockColorRole(col->s);
+
+  c.digital.showDate = dg->boolean("showDate", c.digital.showDate);
+  if (dg->find("animateChange"))
+    c.digital.animateChange = dg->boolean("animateChange", c.digital.animateChange);
+  else if (dg->find("animateTimeChange"))
+    c.digital.animateChange = dg->boolean("animateTimeChange", c.digital.animateChange);
 }
 
 void applySystemJson(const Json &j, LockConfig &c) {
@@ -138,124 +106,28 @@ void applySystemJson(const Json &j, LockConfig &c) {
     c.fontMain = sanitizeTextField(s, 128);
   if (!(s = j.str("appearance.fonts.numbers", "")).empty())
     c.fontNumbers = sanitizeTextField(s, 128);
-  if (!(s = j.str("appearance.fonts.title", "")).empty())
-    c.fontTitle = sanitizeTextField(s, 128);
-  if (!(s = j.str("appearance.fonts.reading", "")).empty())
-    c.fontReading = sanitizeTextField(s, 128);
   if (!(s = j.str("appearance.fonts.expressive", "")).empty())
     c.fontExpressive = sanitizeTextField(s, 128);
   c.extraBackgroundTint = j.boolean("appearance.extraBackgroundTint", c.extraBackgroundTint);
 
-  if (!(s = j.str("time.format", "")).empty())
+  if (!(s = j.str("time.format", "")).empty()) {
     c.timeFormat = sanitizeTextField(s, 32);
-  if (!(s = j.str("time.dateFormat", "")).empty())
-    c.dateFormat = sanitizeTextField(s, 64);
+    c.hour24 = !is12HourFormat(c.timeFormat);
+  }
   c.secondPrecision = j.boolean("time.secondPrecision", c.secondPrecision);
-  if (j.path("time.format"))
-    c.hour24 = (c.timeFormat.find("AP") == std::string::npos &&
-                c.timeFormat.find("ap") == std::string::npos &&
-                c.timeFormat.find('a') == std::string::npos);
   c.batteryLowPercent = std::clamp(int(j.num("battery.low", c.batteryLowPercent)), 1, 99);
 }
 
-void applyWidgetsClockJson(const Json &j, LockConfig &c) {
-  const Json *clk = j.path("clock");
-  if (!clk || clk->type != Json::Obj)
-    return;
-  std::string st = clk->str("styleLocked", clk->str("style", ""));
-  if (st == "digital")
-    c.clockStyle = ClockStyle::Digital;
-  else if (st == "cookie")
-    c.clockStyle = ClockStyle::Cookie;
-
-  if (const Json *ck = clk->find("cookie"); ck && ck->type == Json::Obj) {
-    c.cookie.sides = std::clamp(int(ck->num("sides", c.cookie.sides)), 0, 40);
-    c.cookie.useSineCookie = ck->boolean("useSineCookie", c.cookie.useSineCookie);
-    c.cookie.constantlyRotate = ck->boolean("constantlyRotate", c.cookie.constantlyRotate);
-    c.cookie.dialNumberStyle = allowStr(ck->str("dialNumberStyle", c.cookie.dialNumberStyle),
-                                        {"full", "dots", "numbers", "none"},
-                                        c.cookie.dialNumberStyle);
-    c.cookie.hourHandStyle = allowStr(ck->str("hourHandStyle", c.cookie.hourHandStyle),
-                                      {"fill", "hollow", "classic", "hide"},
-                                      c.cookie.hourHandStyle);
-    c.cookie.minuteHandStyle = allowStr(ck->str("minuteHandStyle", c.cookie.minuteHandStyle),
-                                        {"medium", "bold", "thin", "classic", "hide"},
-                                        c.cookie.minuteHandStyle);
-    c.cookie.secondHandStyle = allowStr(ck->str("secondHandStyle", c.cookie.secondHandStyle),
-                                        {"dot", "line", "classic", "hide"},
-                                        c.cookie.secondHandStyle);
-    c.cookie.dateStyle = allowStr(ck->str("dateStyle", c.cookie.dateStyle),
-                                  {"bubble", "rect", "border", "hide"}, c.cookie.dateStyle);
-    c.cookie.timeIndicators = ck->boolean("timeIndicators", c.cookie.timeIndicators);
-    c.cookie.hourMarks = ck->boolean("hourMarks", c.cookie.hourMarks);
-  }
-  if (const Json *dg = clk->find("digital"); dg && dg->type == Json::Obj) {
-    applyDigitalJson(dg, c, st);
-  }
-  if (const Json *qt = clk->find("quote"); qt && qt->type == Json::Obj) {
-    c.quoteEnable = qt->boolean("enable", c.quoteEnable);
-    if (const Json *txt = qt->find("text"); txt && txt->type == Json::Str)
-      c.quoteText = sanitizeTextField(txt->s, 256);
-  }
-}
-
 void applyLockJson(const Json &j, LockConfig &c) {
-  std::string st = j.str("clock.style", "");
-  if (st == "cookie" || st == "expressive_dial")
-    c.clockStyle = ClockStyle::Cookie;
-  else if (st == "digital" || isKnownDigitalPresetId(st))
-    c.clockStyle = ClockStyle::Digital;
-
-  if (j.path("clock.centerClock"))
-    c.centerClock = j.boolean("clock.centerClock", c.centerClock);
-  else if (j.path("clock.center"))
-    c.centerClock = j.boolean("clock.center", c.centerClock);
-
-  c.hour24 = j.boolean("clock.hour24", c.hour24);
-  c.secondPrecision = j.boolean("clock.secondPrecision", c.secondPrecision);
-
-  if (const Json *cf = j.path("clock.font"); cf && cf->type == Json::Str) {
-    std::string cleaned = sanitizeTextField(cf->s, 128);
-    if (!cleaned.empty())
-      c.clockFont = cleaned;
-  }
   if (const Json *col = j.path("clock.color"); col && col->type == Json::Str)
     c.digital.colorRole = normalizeClockColorRole(col->s);
-  c.clockColorRole = c.digital.colorRole;
 
-  // Digital clock preset model (+ legacy clock.preset / clock.style / vertical / font.size mapping)
+  // Digital clock preset model (+ legacy clock.preset / clock.digital.vertical migration)
   const Json *dg = j.path("clock.digital");
-  applyDigitalJson(dg, c, st);
+  applyDigitalJson(dg, c);
   if (const Json *topPreset = j.path("clock.preset"); topPreset && topPreset->type == Json::Str) {
     if (!dg || (!dg->find("preset") && !dg->find("clockPreset")))
       c.digital.preset = digitalClockPresetById(topPreset->s).id;
-  }
-  if (const Json *sz = j.path("clock.size"); sz && sz->type == Json::Num && sz->n > 0.0) {
-    if (!dg || !dg->find("size"))
-      c.digital.size = sizeIdFromLegacyPx(sz->n >= 40.0 ? sz->n : 90.0 * sz->n);
-  }
-
-  // Cookie clock options
-  if (const Json *ck = j.path("clock.cookie"); ck && ck->type == Json::Obj) {
-    c.cookie.sides = std::clamp(int(ck->num("sides", c.cookie.sides)), 0, 40);
-    c.cookie.useSineCookie = ck->boolean("useSineCookie", c.cookie.useSineCookie);
-    c.cookie.constantlyRotate = ck->boolean("constantlyRotate", c.cookie.constantlyRotate);
-    c.cookie.dialNumberStyle = allowStr(ck->str("dialNumberStyle", c.cookie.dialNumberStyle),
-                                        {"full", "dots", "numbers", "none"},
-                                        c.cookie.dialNumberStyle);
-    c.cookie.hourHandStyle = allowStr(ck->str("hourHandStyle", c.cookie.hourHandStyle),
-                                      {"fill", "hollow", "classic", "hide"},
-                                      c.cookie.hourHandStyle);
-    c.cookie.minuteHandStyle = allowStr(ck->str("minuteHandStyle", c.cookie.minuteHandStyle),
-                                        {"medium", "bold", "thin", "classic", "hide"},
-                                        c.cookie.minuteHandStyle);
-    c.cookie.secondHandStyle = allowStr(ck->str("secondHandStyle", c.cookie.secondHandStyle),
-                                        {"dot", "line", "classic", "hide"},
-                                        c.cookie.secondHandStyle);
-    c.cookie.dateStyle = allowStr(ck->str("dateStyle", c.cookie.dateStyle),
-                                  {"bubble", "rect", "border", "hide"}, c.cookie.dateStyle);
-    c.cookie.timeIndicators = ck->boolean("timeIndicators", c.cookie.timeIndicators);
-    c.cookie.hourMarks = ck->boolean("hourMarks", c.cookie.hourMarks);
   }
 
   if (const Json *qt = j.path("clock.quote"); qt && qt->type == Json::Obj) {
@@ -264,21 +136,14 @@ void applyLockJson(const Json &j, LockConfig &c) {
       c.quoteText = sanitizeTextField(txt->s, 256);
   }
 
-  // Background blur (both nested ii object and legacy scalar float)
+  // Background blur (enable toggle only; radius, zoom, and veil are fixed defaults)
   if (const Json *bl = j.path("background.blur")) {
     if (bl->type == Json::Obj) {
       c.blurEnable = bl->boolean("enable", c.blurEnable);
-      // Radius is intentionally fixed to one tuned value; ignore legacy "radius".
-      c.extraZoom = float(std::clamp(bl->num("extraZoom", c.extraZoom), 1.0, 1.5));
     } else if (bl->type == Json::Num && std::isfinite(bl->n)) {
-      float v = std::clamp(float(bl->n), 0.f, 1.f);
-      c.blurEnable = v > 0.f;
+      c.blurEnable = std::clamp(float(bl->n), 0.f, 1.f) > 0.f;
     }
   }
-  if (const Json *vo = j.path("background.veilOpacity"); vo && vo->type == Json::Num)
-    c.veilOpacity = float(std::clamp(vo->n, 0.0, 0.9));
-  else if (const Json *sc = j.path("background.scrim"); sc && sc->type == Json::Num)
-    c.veilOpacity = float(std::clamp(sc->n, 0.0, 0.9));
   c.extraBackgroundTint = j.boolean("background.extraBackgroundTint", c.extraBackgroundTint);
 
   // Fonts override inside lock.json if provided
@@ -286,32 +151,15 @@ void applyLockJson(const Json &j, LockConfig &c) {
     c.fontMain = sanitizeTextField(s->s, 128);
   if (const Json *s = j.path("fonts.numbers"); s && s->type == Json::Str && !s->s.empty())
     c.fontNumbers = sanitizeTextField(s->s, 128);
-  if (const Json *s = j.path("fonts.title"); s && s->type == Json::Str && !s->s.empty())
-    c.fontTitle = sanitizeTextField(s->s, 128);
-  if (const Json *s = j.path("fonts.reading"); s && s->type == Json::Str && !s->s.empty())
-    c.fontReading = sanitizeTextField(s->s, 128);
   if (const Json *s = j.path("fonts.expressive"); s && s->type == Json::Str && !s->s.empty())
     c.fontExpressive = sanitizeTextField(s->s, 128);
 
-  // Animation
-  std::string pr = j.str("animation.preset", "");
-  if (pr == "expressive")
-    c.preset = AnimPreset::Expressive;
-  else if (pr == "balanced")
-    c.preset = AnimPreset::Balanced;
-  else if (pr == "minimal")
-    c.preset = AnimPreset::Minimal;
-  c.speed = std::clamp(j.num("animation.speed", c.speed), 0.25, 3.0);
-  c.bouncy = j.boolean("animation.bouncy", c.bouncy);
-  c.blurAnimation = j.boolean("animation.blur", c.blurAnimation);
-
-  // Input & Security
+  // Display & Security
   if (j.path("input.materialShapeChars"))
     c.materialShapeChars = j.boolean("input.materialShapeChars", c.materialShapeChars);
   else if (j.path("input.morph"))
     c.materialShapeChars = j.boolean("input.morph", c.materialShapeChars);
   c.idleTimeoutSec = std::clamp(j.num("input.idleTimeout", c.idleTimeoutSec), 2.0, 300.0);
-  c.showStatusRow = j.boolean("status.show", c.showStatusRow);
 
   if (j.path("security.requirePasswordToPower"))
     c.requirePasswordToPower =
@@ -321,10 +169,8 @@ void applyLockJson(const Json &j, LockConfig &c) {
   c.showPower = j.boolean("power.show", c.showPower);
   c.batteryLowPercent = std::clamp(int(j.num("battery.low", c.batteryLowPercent)), 1, 99);
 
-  // Notifications (opt-in)
+  // Notifications (opt-in; max group cap is hardcoded to kMaxNotificationGroups)
   c.showNotifications = j.boolean("notifications.show", c.showNotifications);
-  c.maxNotifications =
-      std::clamp(int(j.num("notifications.maxCount", c.maxNotifications)), 0, 6);
   c.notificationMaxAgeSec =
       std::clamp(int(j.num("notifications.maxAgeSec", c.notificationMaxAgeSec)), 60, 86400);
   if (const Json *nf = j.path("notifications.stateFile"); nf && nf->type == Json::Str)
@@ -420,16 +266,6 @@ AppearanceColors deriveAppearance(const Palette &p, bool extraBackgroundTint) {
   a.colShadow = transparentize(p.shadow, 0.7f);
   a.colError = p.error;
   a.colOnError = p.onError;
-
-  // CookieClock.qml derived roles
-  a.cookieBg = p.primaryContainer;
-  a.cookieOnBg = qMix(p.secondary, p.primaryContainer, 0.15f);
-  a.cookieInfo = qMix(p.primary, p.primaryContainer, 0.55f);
-  a.cookieHourHand = p.primary;
-  a.cookieMinuteHand = p.tertiary;
-  a.cookieSecondHand = p.primary;
-  a.cookieRectDateBg = qMix(a.cookieInfo, a.colSecondaryContainerHover, 0.5f);
-  a.cookieRectDateFg = qMix(p.secondary, a.colLayer1Hover, 0.85f);
   return a;
 }
 
@@ -467,10 +303,6 @@ bool loadConfigSafe(LockConfig &inOut) {
   Json sysJ;
   if (readJsonFile(dir + "/system.json", sysJ))
     applySystemJson(sysJ, next);
-
-  Json wgtJ;
-  if (readJsonFile(dir + "/widgets.json", wgtJ))
-    applyWidgetsClockJson(wgtJ, next);
 
   const std::string lockPath = dir + "/lock.json";
   bool lockExists = fs::exists(lockPath, ec);

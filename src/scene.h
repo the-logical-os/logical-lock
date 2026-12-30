@@ -112,9 +112,8 @@ public:
   void beginUnlock(double now);
   void touch(double now);
 
-  void setClockTime(int hour, int minute);
   void setDigitalClockText(const std::string &timeText, const std::string &hourText,
-                           const std::string &minText);
+                           const std::string &minText, const std::string &minuteKey = "");
   void setLayoutCode(const std::string &code);
   void setCtrlHeld(bool held);
   void setTargetAction(TargetAction action, double now);
@@ -166,9 +165,6 @@ public:
   float shakeX() const { return shake_.offset(); }
   float errorFlash() const { return unlockFailed_ ? 1.f : 0.f; }
   float glow() const { return liveCount() > 0 ? 1.f : 0.f; }
-  float hourAngleDeg() const { return hourAngleDeg_.val; }
-  float minuteAngleDeg() const { return minuteAngleDeg_.val; }
-  float cookieRotationDeg() const { return cookieRotationDeg_; }
 
   bool unlockFailed() const { return unlockFailed_; }
   bool verifying() const { return verifying_; }
@@ -212,17 +208,14 @@ private:
   Spring clockScaleSp_;
   Spring pillSpring_;
   Spring groupStartSp_;
-  Tween hourAngleDeg_;
-  Tween minuteAngleDeg_;
   ErrorShake shake_;
   ButtonFeedback buttons_[int(DockButton::Count)];
   TextChangeAnim layoutAnim_;
   TextChangeAnim clockTimeAnim_;
   TextChangeAnim clockHourAnim_;
   TextChangeAnim clockMinAnim_;
+  std::string lastMinuteKey_;
 
-  float cookieRotationDeg_ = 0.f;
-  bool clockInit_ = false;
   bool started_ = false;
   bool unlocking_ = false;
   bool verifying_ = false;

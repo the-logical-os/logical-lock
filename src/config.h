@@ -4,6 +4,10 @@
 
 namespace llock {
 
+inline constexpr float kDefaultBlurRadius = 100.f;
+inline constexpr float kDefaultVeilOpacity = 0.30f;
+inline constexpr int kMaxNotificationGroups = 3;
+
 struct Rgba {
   float r = 0, g = 0, b = 0, a = 1;
 };
@@ -55,7 +59,7 @@ struct Palette {
   Rgba shadow{0.0f, 0.0f, 0.0f, 1};                             // #000000
 };
 
-// Derived colors matching ii/modules/common/Appearance.qml and CookieClock.qml.
+// Derived colors matching ii/modules/common/Appearance.qml.
 struct AppearanceColors {
   Rgba colLayer0Base;
   Rgba colLayer0;
@@ -80,94 +84,46 @@ struct AppearanceColors {
   Rgba colShadow;
   Rgba colError;
   Rgba colOnError;
-  // CookieClock roles
-  Rgba cookieBg;
-  Rgba cookieOnBg;
-  Rgba cookieInfo;
-  Rgba cookieHourHand;
-  Rgba cookieMinuteHand;
-  Rgba cookieSecondHand;
-  Rgba cookieRectDateBg;
-  Rgba cookieRectDateFg;
 };
 
 AppearanceColors deriveAppearance(const Palette &p, bool extraBackgroundTint = true);
 
-enum class ClockStyle { Cookie, Digital };
-enum class AnimPreset { Expressive, Balanced, Minimal };
-
-struct CookieConfig {
-  int sides = 14;                       // 0..40 (0/1 = circle)
-  bool useSineCookie = false;
-  bool constantlyRotate = false;
-  std::string dialNumberStyle = "full"; // full|dots|numbers|none
-  std::string hourHandStyle = "fill";   // fill|hollow|classic|hide
-  std::string minuteHandStyle = "medium"; // medium|bold|thin|classic|hide
-  std::string secondHandStyle = "dot";  // dot|line|classic|hide
-  std::string dateStyle = "bubble";     // bubble|rect|border|hide
-  bool timeIndicators = true;
-  bool hourMarks = false;
-};
-
 struct DigitalConfig {
   std::string preset = "stacked_bold";  // curated preset ID
-  std::string size = "medium";          // small | medium | large
   std::string colorRole = "on_surface"; // primary | on_surface | secondary | tertiary
   bool showDate = true;
   bool animateChange = true;
 };
 
 struct LockConfig {
-  ClockStyle clockStyle = ClockStyle::Cookie;
-  bool centerClock = true;
+  // Time format inherited from system.json (General settings)
   bool hour24 = true;
   bool secondPrecision = false;
   std::string timeFormat = "hh:mm";
-  std::string dateFormat = "ddd, dd/MM";
-  std::string clockColorRole = "on_surface"; // primary|on_surface|secondary|tertiary
 
   // Font families matching Appearance.qml / Config.qml
   std::string fontMain = "Google Sans Flex";
   std::string fontNumbers = "Google Sans Flex";
-  std::string fontTitle = "Google Sans Flex";
-  std::string fontReading = "Readex Pro";
   std::string fontExpressive = "Space Grotesk";
-  std::string clockFont = "Google Sans Flex";
 
-  CookieConfig cookie;
   DigitalConfig digital;
 
   bool quoteEnable = false;
   std::string quoteText;
 
-  // Blur / Background (mirrors Config.options.lock.blur + Background.qml veil)
+  // Background blur (Dual-Kawase intensity & veil are fixed internal defaults)
   bool blurEnable = true;
-  float blurRadius = 100.f;            // fixed tuned Dual-Kawase intensity (legacy field)
-  float extraZoom = 1.10f;             // 1.0..1.5
-  float veilOpacity = 0.30f;           // transparentize(colLayer0, 0.7) -> 0.30 alpha
   bool extraBackgroundTint = true;
 
-  // Legacy aliases kept synced for scene/renderer transitions
-  float backgroundBlur = 1.0f;         // 0..1 normalized blur amount
-  float backgroundScrim = 0.30f;       // 0..1 normalized veil opacity
-
-  AnimPreset preset = AnimPreset::Expressive;
-  double speed = 1.0;
-  bool bouncy = true;
-  bool blurAnimation = true;
-
-  // Input & Security
+  // Display & Security
   bool materialShapeChars = true;
-  bool morphShapes = true;             // synced alias for materialShapeChars
   double idleTimeoutSec = 10.0;        // LockContext.qml passwordClearTimer: 10000ms
   bool requirePasswordToPower = false;
-  bool showStatusRow = true;
   bool showPower = true;
   int batteryLowPercent = 20;
 
-  // Notifications (opt-in adapter; ii/ lockscreen hides notifications by default)
+  // Redacted notifications (opt-in; count cap is hardcoded to kMaxNotificationGroups)
   bool showNotifications = false;
-  int maxNotifications = 3;
   int notificationMaxAgeSec = 1800;
   std::string notificationStateFile;
 
@@ -184,7 +140,7 @@ std::string expandUser(const std::string &p);
 // unchanged on empty/corrupt/non-object JSON.
 bool parseConfigJson(const std::string &jsonText, LockConfig &inOut);
 
-// Loads defaults -> system.json -> widgets.json -> lock.json -> wallpaper.json.
+// Loads defaults -> system.json -> lock.json -> wallpaper.json.
 // If lock.json exists and is corrupt/unreadable, returns false and retains `inOut`.
 bool loadConfigSafe(LockConfig &inOut);
 LockConfig loadConfig();

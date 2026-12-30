@@ -199,9 +199,10 @@ LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float sha
   }
 
   // ClockWidget.qml centered column layout with anti-overlap clamp above mainIsland.
-  const float defaultClockSz = (cfg.clockStyle == ClockStyle::Cookie) ? (230.f * u) : (180.f * u);
+  (void)cfg;
+  const float defaultClockSz = 180.f * u;
   const float clkW = m.clockW > 0.f ? safePos(m.clockW) : defaultClockSz;
-  const float clkH = m.clockH > 0.f ? safePos(m.clockH) : defaultClockSz * (cfg.clockStyle == ClockStyle::Cookie ? 1.f : 0.72f);
+  const float clkH = m.clockH > 0.f ? safePos(m.clockH) : defaultClockSz * 0.72f;
   const float qW = safePos(m.quoteW);
   const float qH = safePos(m.quoteH);
   const float colGap = 10.f * u;
@@ -210,7 +211,7 @@ LockLayout makeLockLayout(const LockMetrics &m, const LockConfig &cfg, float sha
   if (qH > 0.f)
     totalH += colGap + qH;
 
-  float topY = cfg.centerClock ? (m.H - totalH) * 0.5f : (m.H * 0.25f);
+  float topY = (m.H - totalH) * 0.5f;
   float maxBottom = std::max(12.f * u, L.mainIsland.y - 16.f * u);
   if (topY + totalH > maxBottom)
     topY = maxBottom - totalH;

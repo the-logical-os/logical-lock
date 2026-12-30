@@ -137,8 +137,6 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
   clockScaleSp_.snap(kEnterClockScale);
   clockScaleSp_.target = 1.f;
   shake_.distance = kShakeDistance;
-  hourAngleDeg_.snap(-90.f);
-  minuteAngleDeg_.snap(-90.f);
   for (auto &b : buttons_) {
     b.hover.snap(0.f);
     b.press.snap(0.f);
@@ -164,8 +162,6 @@ void Scene::applyConfig(const LockConfig &cfg) {
   clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
   clockScaleSp_.configure(motion::spatialDefault, true, profile_);
   shake_.distance = kShakeDistance;
-  if (!cfg_.cookie.constantlyRotate)
-    cookieRotationDeg_ = 0.f;
 }
 
 void Scene::start(double now) {
@@ -201,37 +197,16 @@ void Scene::touch(double now) {
     lastInput_ = now;
 }
 
-void Scene::setClockTime(int hour, int minute) {
-  int h = ((hour % 12) + 12) % 12;
-  int m = ((minute % 60) + 60) % 60;
-  float targetM = -90.f + 6.f * float(m);
-  float targetH = -90.f + 30.f * (float(h) + float(m) / 60.f);
-  if (!clockInit_) {
-    clockInit_ = true;
-    hourAngleDeg_.snap(targetH);
-    minuteAngleDeg_.snap(targetM);
+void Scene::setDigitalClockText(const std::string &timeText, const std::string &hourText,
+                                const std::string &minText, const std::string &minuteKey) {
+  if (!minuteKey.empty() && minuteKey == lastMinuteKey_ && !clockTimeAnim_.currentText.empty()) {
+    if (clockTimeAnim_.phase == 1)
+      clockTimeAnim_.pendingText = timeText;
+    else
+      clockTimeAnim_.currentText = timeText;
     return;
   }
-  auto clockwiseDelta = [](float cur, float target) {
-    float curMod = std::fmod(cur, 360.f);
-    float tgtMod = std::fmod(target, 360.f);
-    float d = tgtMod - curMod;
-    while (d < 0.f)
-      d += 360.f;
-    while (d >= 360.f)
-      d -= 360.f;
-    return d;
-  };
-  float dm = clockwiseDelta(minuteAngleDeg_.val, targetM);
-  float dh = clockwiseDelta(hourAngleDeg_.val, targetH);
-  if (dm > 0.05f)
-    minuteAngleDeg_.animateTo(minuteAngleDeg_.val + dm, 0.300f, CurveId::Emphasized);
-  if (dh > 0.05f)
-    hourAngleDeg_.animateTo(hourAngleDeg_.val + dh, 0.300f, CurveId::Emphasized);
-}
-
-void Scene::setDigitalClockText(const std::string &timeText, const std::string &hourText,
-                                const std::string &minText) {
+  lastMinuteKey_ = minuteKey;
   const bool animate = cfg_.digital.animateChange && started_ && !unlocking_;
   clockTimeAnim_.set(timeText, animate);
   clockHourAnim_.set(hourText, animate);
@@ -466,8 +441,6 @@ void Scene::stepAll(float dt) {
       toolbarOffsetSp_.target = 0.f;
   }
 
-  hourAngleDeg_.advance(dt);
-  minuteAngleDeg_.advance(dt);
   shake_.advance(dt);
   layoutAnim_.advance(dt);
   clockTimeAnim_.advance(dt);
@@ -496,12 +469,6 @@ void Scene::stepAll(float dt) {
     clockOffsetSp_.step(sub);
     clockScaleSp_.step(sub);
     springRem -= sub;
-  }
-  if (cfg_.cookie.constantlyRotate && started_ && !unlocking_) {
-    // 360 deg over 30s (RotationAnimation from: 360 to: 0 duration: 30000)
-    cookieRotationDeg_ -= dt * 12.f;
-    while (cookieRotationDeg_ < 0.f)
-      cookieRotationDeg_ += 360.f;
   }
 }
 
@@ -542,10 +509,6 @@ bool Scene::active() const {
     return !unlockFinished();
   if (entering() || verifying_ || shake_.active() || layoutAnim_.active() ||
       clockTimeAnim_.active() || clockHourAnim_.active() || clockMinAnim_.active())
-    return true;
-  if (cfg_.cookie.constantlyRotate)
-    return true;
-  if (hourAngleDeg_.running || minuteAngleDeg_.running)
     return true;
   for (const auto &b : buttons_) {
     if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
@@ -604,10 +567,9 @@ float Scene::blurAmount() const {
 float Scene::scrimAlpha() const {
   if (!started_)
     return 0.f;
-  const float veil = std::clamp(cfg_.veilOpacity, 0.f, 0.9f);
   if (unlocking_)
     return clamp01(exitStartScrimAlpha_ * (1.f - exitTimeline()));
-  return veil * enterTimeline();
+  return kDefaultVeilOpacity * enterTimeline();
 }
 
 float Scene::zoom() const {

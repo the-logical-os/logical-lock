@@ -1,5 +1,8 @@
 #include "clock_presets.h"
 
+#include <algorithm>
+#include <cstdio>
+
 namespace llock {
 
 namespace {
@@ -163,36 +166,57 @@ const ClockPresetSpec &digitalClockPresetById(std::string_view id) {
   return kPresets[0];
 }
 
-std::string normalizeDigitalSize(std::string_view s) {
-  if (s == "small" || s == "medium" || s == "large")
-    return std::string(s);
-  return "medium";
-}
-
-ClockSizePreset parseClockSizePreset(std::string_view sizeId) {
-  if (sizeId == "small")
-    return ClockSizePreset::Small;
-  if (sizeId == "large")
-    return ClockSizePreset::Large;
-  return ClockSizePreset::Medium;
-}
-
-float digitalSizeMultiplier(std::string_view sizeId) {
-  switch (parseClockSizePreset(sizeId)) {
-  case ClockSizePreset::Small:
-    return 0.78f;
-  case ClockSizePreset::Large:
-    return 1.28f;
-  case ClockSizePreset::Medium:
-  default:
-    return 1.00f;
-  }
-}
-
 std::string normalizeClockColorRole(std::string_view role) {
   if (role == "primary" || role == "on_surface" || role == "secondary" || role == "tertiary")
     return std::string(role);
   return "on_surface";
+}
+
+FormattedClock formatLockClock(int hour24Val, int minute, int second, bool hour24,
+                               bool secondPrecision) {
+  FormattedClock out;
+  int h24 = std::clamp(hour24Val, 0, 23);
+  int m = std::clamp(minute, 0, 59);
+  int s = std::clamp(second, 0, 59);
+
+  char buf[8];
+  std::snprintf(buf, sizeof buf, "%02d", m);
+  out.minText = buf;
+
+  if (secondPrecision) {
+    std::snprintf(buf, sizeof buf, "%02d", s);
+    out.secText = buf;
+  }
+
+  std::string horizHour;
+  if (hour24) {
+    std::snprintf(buf, sizeof buf, "%02d", h24);
+    out.hourText = buf;
+    horizHour = buf;
+  } else {
+    int h12 = h24 % 12;
+    if (h12 == 0)
+      h12 = 12;
+    std::snprintf(buf, sizeof buf, "%02d", h12);
+    out.hourText = buf;
+    horizHour = std::to_string(h12);
+    out.amPmText = (h24 >= 12) ? "PM" : "AM";
+  }
+
+  out.timeText = horizHour + ":" + out.minText;
+  if (secondPrecision)
+    out.timeText += ":" + out.secText;
+  if (!hour24)
+    out.timeText += " " + out.amPmText;
+
+  if (secondPrecision && !hour24)
+    out.stackedSubText = ":" + out.secText + " " + out.amPmText;
+  else if (secondPrecision)
+    out.stackedSubText = ":" + out.secText;
+  else if (!hour24)
+    out.stackedSubText = out.amPmText;
+
+  return out;
 }
 
 } // namespace llock
