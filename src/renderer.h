@@ -26,14 +26,10 @@ struct FrameInfo {
   std::string clockHourText;
   std::string clockMinText;
   std::string clockTimeText;
-  std::string clockAmPmText;
+  std::string clockSubText;
   std::string dateLongText;
   std::string dateWeekdayText;
   std::string dateShortText;
-  std::string dayNumText;
-  std::string monthNumText;
-  std::string rectDayText;
-  std::string borderDateText;
 
   // Toolbar strings & state
   std::string userText;
@@ -79,8 +75,7 @@ struct BlurChain {
 };
 
 struct OutputGL {
-  static constexpr int kMaxNotifs = 6;
-  static constexpr int kMaxBorderChars = 16;
+  static constexpr int kMaxNotifs = kMaxNotificationGroups;
 
   BlurChain wallBlur;
   // One-shot captured live desktop for this output (enter/exit background).
@@ -92,11 +87,8 @@ struct OutputGL {
   BlurChain deskBlur;
 
   // Clock & status textures
-  TextTex clockTime, clockHour, clockMin, clockAmPm, dateLong, dateWeekday, dateShort;
-  TextTex dayBubble, monthBubble, rectDate;
-  TextTex bigNum[4];
-  TextTex borderChar[kMaxBorderChars];
-  TextTex quoteIcon, quoteText;
+  TextTex clockTime, clockHour, clockMin, clockSub, dateLong, dateWeekday, dateShort;
+  TextTex quoteText;
 
   // Toolbar textures
   TextTex userIcon, userText;
@@ -119,6 +111,7 @@ public:
   ~Renderer();
   void shutdown();
   bool init(wl_display *dpy, std::string &err);
+  bool initSurfaceless(std::string &err);
   bool ensureReady(std::string &err);
   bool surfacelessReady() const { return ready_; }
 
@@ -136,7 +129,7 @@ public:
   // output. Call before starting the enter timer/first frame so no fallback flashes.
   void prepareBackground(OutputGL &out, int W, int H, float scale, bool blurEnable);
 
-  void render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi);
+  void render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi, GLuint targetFbo = 0);
 
 private:
   void destroyGLObjects();
@@ -156,10 +149,9 @@ private:
 
   void drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
                  float scale, float u, const LockLayout &L);
-  void drawCookieClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
-                       float scale, float u, const Box &box, float alpha);
   void drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
-                        int H, float scale, float u, const Box &box, float alpha);
+                        int H, float scale, float u, const Box &box, float alpha, float subGap,
+                        float dateGap);
   void drawToolbars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
                     float scale, float u, LockLayout &L);
   void drawPasswordChars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
@@ -171,10 +163,11 @@ private:
   EGLDisplay dpy_ = EGL_NO_DISPLAY;
   EGLConfig cfg_ = nullptr;
   EGLContext ctx_ = EGL_NO_CONTEXT;
+  EGLSurface pbuf_ = EGL_NO_SURFACE;
   bool ready_ = false;
 
   GLuint pCopy_ = 0, pDown_ = 0, pUp_ = 0, pComp_ = 0, pText_ = 0, pRRect_ = 0, pShapes_ = 0,
-         pCookie_ = 0, pIcon_ = 0;
+         pIcon_ = 0;
   GLuint vao_ = 0;
 
   GLuint wallTex_ = 0;

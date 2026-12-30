@@ -11,8 +11,6 @@
 namespace llock {
 
 namespace {
-constexpr float kPi = 3.14159265358979f;
-constexpr float kDeg2Rad = kPi / 180.f;
 constexpr int kMaxShapeInstances = 48;
 
 // ------------------------------------------------------------------ shaders
@@ -286,14 +284,6 @@ float sdRhombus(vec2 p, vec2 b) {
   float d = length(p - 0.5 * b * vec2(1.0 - h, 1.0 + h));
   return d * sign(p.x * b.y + p.y * b.x - b.x * b.y);
 }
-float sdPentagon(vec2 p, float r) {
-  const vec3 k = vec3(0.809016994, 0.587785252, 0.726542528);
-  p.x = abs(p.x);
-  p -= 2.0 * min(dot(vec2(-k.x, k.y), p), 0.0) * vec2(-k.x, k.y);
-  p -= 2.0 * min(dot(vec2(k.x, k.y), p), 0.0) * vec2(k.x, k.y);
-  p -= vec2(clamp(p.x, -r * k.z, r * k.z), r);
-  return length(p) * sign(p.y);
-}
 float evalShapeMorph(int id, vec2 p, float halfSize, float rot, float morph) {
   float hs = max(halfSize, 1e-4);
   float cr = cos(rot), sr = sin(rot);
@@ -312,18 +302,11 @@ float evalShapeMorph(int id, vec2 p, float halfSize, float rot, float morph) {
     d = sdRhombus(q, vec2(0.68, 0.82)) - 0.18;
   } else if (id == 3) { // PwSoftPill
     d = sdRoundBox(q, vec2(0.62, 0.95), 0.62);
-  } else if (id == 4) { // PwSimpleDot
+  } else { // PwSimpleDot
     d = length(q) - 1.0;
-  } else if (id == 5) { // PwPentagon
-    d = sdPentagon(q, 0.64) - 0.16;
-  } else { // PwCookiePill
-    vec2 rq = vec2(q.x - q.y, q.x + q.y) * 0.70710678;
-    d = sdRoundBox(rq, vec2(0.80, 0.42), 0.42);
   }
-  if (id <= 4) {
-    float dCircle = length(q) - 1.0;
-    d = mix(d, dCircle, clamp(morph, 0.0, 1.0));
-  }
+  float dCircle = length(q) - 1.0;
+  d = mix(d, dCircle, clamp(morph, 0.0, 1.0));
   return d * hs;
 }
 void main() {
@@ -351,206 +334,6 @@ void main() {
     acc = vec4(sc.rgb * a, a) + acc * (1.0 - a);
   }
   o = acc * clipCov * uAlpha;
-}
-)";
-
-// CookieClock.qml shader: pass 0 = body + shadow + MinuteMarks + optional HourMarks + hollow hour hand
-// pass 1 = minute hand + fill/classic hour hand + second hand + center dot
-const char *kCookieFS = R"(#version 300 es
-precision highp float;
-uniform vec2 uCenter;
-uniform float uR;          // implicitSize * 0.5 (115*u)
-uniform float uScale;      // u unit in device px
-uniform int uSides;
-uniform int uUseSine;
-uniform float uCookieRot;  // radians
-uniform int uDialStyle;    // 0=none, 1=dots, 2=full, 3=numbers
-uniform int uHourMarks;    // 0/1
-uniform int uHourStyle;    // 0=hide, 1=fill, 2=hollow, 3=classic
-uniform int uMinStyle;     // 0=hide, 1=bold, 2=medium, 3=thin, 4=classic
-uniform int uSecStyle;     // 0=hide, 1=dot, 2=line, 3=classic
-uniform float uHourAng;    // radians (0 = +X, QML -90 = top)
-uniform float uMinAng;
-uniform float uSecAng;
-uniform int uPass;
-uniform vec4 uBgCol;
-uniform vec4 uOnBgCol;
-uniform vec4 uShadowCol;
-uniform vec4 uHourMarkBg;
-uniform vec4 uHourMarkFg;
-uniform vec4 uHourCol;
-uniform vec4 uMinCol;
-uniform vec4 uSecCol;
-uniform vec4 uCenterCol;
-uniform float uAlpha;
-in vec2 vLocal;
-out vec4 o;
-const float PI = 3.14159265;
-const float HALF_PI = 1.57079633;
-
-float sdSeg(vec2 p, vec2 a, vec2 b, float r) {
-  vec2 pa = p - a, ba = b - a;
-  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-  return length(pa - ba * h) - r;
-}
-float sdRoundBox(vec2 p, vec2 b, float r) {
-  float rr = clamp(r, 0.0, min(b.x, b.y));
-  vec2 q = abs(p) - b + rr;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr;
-}
-vec2 rot2(vec2 p, float a) {
-  float c = cos(a), s = sin(a);
-  return vec2(c * p.x + s * p.y, -s * p.x + c * p.y);
-}
-float sdCookie(vec2 p) {
-  float r = length(p);
-  if (uSides <= 1)
-    return r - uR;
-  float n = float(clamp(uSides, 2, 40));
-  float ang = atan(p.y, p.x) - uCookieRot;
-  float R = uR;
-  float dR = 0.0;
-  if (uUseSine != 0) {
-    float amp = uR / 25.0;
-    float phase = ang * n + HALF_PI;
-    R = (uR - amp) + sin(phase) * amp;
-    dR = n * amp * cos(phase);
-  } else {
-    float phase = (ang - PI / 6.0) * n;
-    float amp = uR * (n <= 12.0 ? 0.095 : 0.072);
-    float c = cos(phase);
-    float lobe = c + 0.14 * (c * c - 0.5);
-    float dlobe = (-sin(phase) * (1.0 + 0.28 * c)) * n;
-    R = (uR - amp) + amp * lobe;
-    dR = amp * dlobe;
-  }
-  float safeR = max(r, uR * 0.25);
-  float grad = sqrt(1.0 + pow(dR / safeR, 2.0));
-  return (r - R) / grad;
-}
-vec4 over(vec4 dst, vec4 src, float cov) {
-  float a = cov * src.a;
-  return vec4(src.rgb * a, a) + dst * (1.0 - a);
-}
-float drawHourHandDist(vec2 p, out float halfW) {
-  vec2 rp = rot2(p, uHourAng);
-  float len = 72.0 * uScale;
-  float w = (uHourStyle == 3 ? 8.0 : 20.0) * uScale;
-  halfW = w * 0.5;
-  float startX = -10.0 * uScale - (uHourStyle == 3 ? 15.0 * uScale : 0.0);
-  float rad = (uHourStyle == 3 ? 2.0 * uScale : halfW);
-  return sdRoundBox(rp - vec2(startX + len * 0.5, 0.0), vec2(len * 0.5, halfW), rad);
-}
-void main() {
-  vec2 p = vLocal - uCenter;
-  vec4 acc = vec4(0.0);
-
-  if (uPass == 0) {
-    float d = sdCookie(p);
-    float aa = max(fwidth(d), 1e-4);
-    float shSigma = 8.0 * uScale;
-    float sh = exp(-max(d, 0.0) / max(shSigma * 0.55, 1e-3)) *
-               (1.0 - smoothstep(0.0, shSigma * 2.0, max(d, 0.0))) * step(0.0, d);
-    acc = vec4(uShadowCol.rgb * (sh * uShadowCol.a), sh * uShadowCol.a);
-
-    float bodyCov = clamp(0.5 - d / aa, 0.0, 1.0);
-    acc = over(acc, uBgCol, bodyCov);
-
-    // MinuteMarks (Dots / Full) at margin 22*u inward from edge (10 + 12)
-    if (uDialStyle == 1) {
-      float seg = 2.0 * PI / 12.0;
-      float ang = atan(p.y, p.x);
-      float aLoc = mod(ang + seg * 0.5, seg) - seg * 0.5;
-      float r = length(p);
-      vec2 tp = vec2(r * cos(aLoc), r * sin(aLoc));
-      float dotR = 6.0 * uScale;
-      float dd = length(tp - vec2(uR - 22.0 * uScale - dotR, 0.0)) - dotR;
-      acc = over(acc, uOnBgCol, clamp(0.5 - dd / max(fwidth(dd), 1e-4), 0.0, 1.0) * bodyCov);
-    } else if (uDialStyle == 2) {
-      float ang = atan(p.y, p.x);
-      float r = length(p);
-      float segM = 2.0 * PI / 60.0;
-      float aM = mod(ang + segM * 0.5, segM) - segM * 0.5;
-      vec2 mp = vec2(r * cos(aM), r * sin(aM));
-      float ml = 7.0 * uScale, mw = 2.0 * uScale;
-      float dm = sdRoundBox(mp - vec2(uR - 22.0 * uScale - ml * 0.5, 0.0), vec2(ml * 0.5, mw * 0.5), mw * 0.5);
-      acc = over(acc, uOnBgCol, clamp(0.5 - dm / max(fwidth(dm), 1e-4), 0.0, 1.0) * bodyCov);
-
-      float segH = 2.0 * PI / 12.0;
-      float aH = mod(ang + segH * 0.5, segH) - segH * 0.5;
-      vec2 hp = vec2(r * cos(aH), r * sin(aH));
-      float hl = 18.0 * uScale, hw = 4.0 * uScale;
-      float dh = sdRoundBox(hp - vec2(uR - 22.0 * uScale - hl * 0.5, 0.0), vec2(hl * 0.5, hw * 0.5), hw * 0.5);
-      acc = over(acc, uOnBgCol, clamp(0.5 - dh / max(fwidth(dh), 1e-4), 0.0, 1.0) * bodyCov);
-    }
-
-    // Optional inner HourMarks ring (135*u diameter)
-    if (uHourMarks != 0) {
-      float hr = 67.5 * uScale;
-      float dRing = length(p) - hr;
-      float rCov = clamp(0.5 - dRing / max(fwidth(dRing), 1e-4), 0.0, 1.0);
-      acc = over(acc, uHourMarkBg, rCov);
-      float segH = 2.0 * PI / 12.0;
-      float aH = mod(atan(p.y, p.x) + segH * 0.5, segH) - segH * 0.5;
-      vec2 hp = vec2(length(p) * cos(aH), length(p) * sin(aH));
-      float tl = 12.0 * uScale, tw = 4.0 * uScale;
-      float dt = sdRoundBox(hp - vec2(hr - 8.0 * uScale - tl * 0.5, 0.0), vec2(tl * 0.5, tw * 0.5), tw * 0.5);
-      acc = over(acc, uHourMarkFg, clamp(0.5 - dt / max(fwidth(dt), 1e-4), 0.0, 1.0) * rCov);
-    }
-
-    // Hollow hour hand sits at z: 0 (behind digits) per CookieClock.qml line 164
-    if (uHourStyle == 2) {
-      float hw;
-      float dh = drawHourHandDist(p, hw);
-      float bw = 4.0 * uScale;
-      float ringD = abs(dh + bw * 0.5) - bw * 0.5;
-      acc = over(acc, uHourCol, clamp(0.5 - ringD / max(fwidth(ringD), 1e-4), 0.0, 1.0));
-    }
-  } else {
-    // Minute hand (z: 1)
-    if (uMinStyle != 0) {
-      vec2 rp = rot2(p, uMinAng);
-      float w = (uMinStyle == 1 ? 20.0 : (uMinStyle == 2 ? 12.0 : 5.0)) * uScale;
-      float len = 95.0 * uScale;
-      float startX = -w * 0.5 - (uMinStyle == 4 ? 15.0 * uScale : 0.0);
-      float rad = (uMinStyle == 4 ? 2.0 * uScale : w * 0.5);
-      float dm = sdRoundBox(rp - vec2(startX + len * 0.5, 0.0), vec2(len * 0.5, w * 0.5), rad);
-      acc = over(acc, uMinCol, clamp(0.5 - dm / max(fwidth(dm), 1e-4), 0.0, 1.0));
-    }
-
-    // Solid/classic hour hand (z: 2)
-    if (uHourStyle == 1 || uHourStyle == 3) {
-      float hw;
-      float dh = drawHourHandDist(p, hw);
-      acc = over(acc, uHourCol, clamp(0.5 - dh / max(fwidth(dh), 1e-4), 0.0, 1.0));
-    }
-
-    // Second hand (z: 2/3)
-    if (uSecStyle != 0) {
-      vec2 rp = rot2(p, uSecAng - PI); // align sec=0 to 12 o'clock (-Y)
-      if (uSecStyle == 1) { // dot (20u circle near rim)
-        float ds = length(rp - vec2(-uR + 40.0 * uScale, 0.0)) - 10.0 * uScale;
-        acc = over(acc, uSecCol, clamp(0.5 - ds / max(fwidth(ds), 1e-4), 0.0, 1.0));
-      } else { // line / classic
-        float sl = 95.0 * uScale, sw = 2.0 * uScale;
-        float ds = sdRoundBox(rp - vec2(-uR + 10.0 * uScale + sl * 0.5, 0.0),
-                              vec2(sl * 0.5, sw * 0.5), sw * 0.5);
-        acc = over(acc, uSecCol, clamp(0.5 - ds / max(fwidth(ds), 1e-4), 0.0, 1.0));
-        if (uSecStyle == 3) {
-          float cd = sdRoundBox(rp - vec2(-uR + 47.0 * uScale, 0.0),
-                                vec2(7.0 * uScale, 7.0 * uScale), 7.0 * uScale);
-          acc = over(acc, uSecCol, clamp(0.5 - cd / max(fwidth(cd), 1e-4), 0.0, 1.0));
-        }
-      }
-    }
-
-    // Center dot (z: 4, hidden when minuteHandStyle == bold or hide)
-    if (uMinStyle != 0 && uMinStyle != 1) {
-      float dc = length(p) - 3.0 * uScale;
-      acc = over(acc, uCenterCol, clamp(0.5 - dc / max(fwidth(dc), 1e-4), 0.0, 1.0));
-    }
-  }
-  o = acc * uAlpha;
 }
 )";
 
@@ -659,64 +442,6 @@ void blitTextRaised(GLuint prog, const TextTex &t, float x, float y, Xform xf, R
   blitText(prog, t, x, y, xf, c, alpha, W, H);
 }
 
-int dialStyleId(const std::string &s) {
-  if (s == "dots")
-    return 1;
-  if (s == "full")
-    return 2;
-  if (s == "numbers")
-    return 3;
-  return 0;
-}
-int hourStyleId(const std::string &s) {
-  if (s == "fill")
-    return 1;
-  if (s == "hollow")
-    return 2;
-  if (s == "classic")
-    return 3;
-  return 0;
-}
-int minStyleId(const std::string &s) {
-  if (s == "bold")
-    return 1;
-  if (s == "medium")
-    return 2;
-  if (s == "thin")
-    return 3;
-  if (s == "classic")
-    return 4;
-  return 0;
-}
-int secStyleId(const std::string &s) {
-  if (s == "dot")
-    return 1;
-  if (s == "line")
-    return 2;
-  if (s == "classic")
-    return 3;
-  return 0;
-}
-
-std::vector<std::string> splitUtf8Chars(const std::string &s, size_t maxChars) {
-  std::vector<std::string> out;
-  size_t i = 0;
-  while (i < s.size() && out.size() < maxChars) {
-    unsigned char b = static_cast<unsigned char>(s[i]);
-    size_t len = 1;
-    if ((b & 0xE0u) == 0xC0u)
-      len = 2;
-    else if ((b & 0xF0u) == 0xE0u)
-      len = 3;
-    else if ((b & 0xF8u) == 0xF0u)
-      len = 4;
-    len = std::min(len, s.size() - i);
-    out.push_back(s.substr(i, len));
-    i += len;
-  }
-  return out;
-}
-
 } // namespace
 
 // ------------------------------------------------------------------ lifecycle
@@ -743,17 +468,12 @@ void OutputGL::destroy() {
   pendingDeskW = pendingDeskH = 0;
 
   for (TextTex *t :
-       {&clockTime, &clockHour, &clockMin, &clockAmPm, &dateLong, &dateWeekday, &dateShort,
-        &dayBubble, &monthBubble, &rectDate, &quoteIcon, &quoteText,
-        &userIcon, &userText, &kbIcon, &kbText, &capsBadge, &fpIcon, &placeholderText,
-        &confirmIcon, &batIcon, &batText, &sleepIcon, &powerIcon, &rebootIcon, &notifFallback,
-        &notifMore}) {
+       {&clockTime, &clockHour, &clockMin, &clockSub, &dateLong, &dateWeekday, &dateShort,
+        &quoteText, &userIcon, &userText, &kbIcon, &kbText, &capsBadge, &fpIcon,
+        &placeholderText, &confirmIcon, &batIcon, &batText, &sleepIcon, &powerIcon, &rebootIcon,
+        &notifFallback, &notifMore}) {
     deleteTex(*t);
   }
-  for (auto &t : bigNum)
-    deleteTex(t);
-  for (auto &t : borderChar)
-    deleteTex(t);
   for (int i = 0; i < kMaxNotifs; ++i) {
     deleteTex(notifApp[i]);
     deleteTex(notifMeta[i]);
@@ -767,7 +487,7 @@ Renderer::~Renderer() { shutdown(); }
 
 void Renderer::destroyGLObjects() {
   GLuint *progs[] = {&pCopy_, &pDown_, &pUp_, &pComp_, &pText_,
-                     &pRRect_, &pShapes_, &pCookie_, &pIcon_};
+                     &pRRect_, &pShapes_, &pIcon_};
   for (GLuint *p : progs) {
     if (*p) {
       glDeleteProgram(*p);
@@ -791,15 +511,99 @@ void Renderer::shutdown() {
   if (dpy_ == EGL_NO_DISPLAY)
     return;
   if (ctx_ != EGL_NO_CONTEXT) {
-    if (eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_))
-      destroyGLObjects();
+    if (pbuf_ != EGL_NO_SURFACE)
+      eglMakeCurrent(dpy_, pbuf_, pbuf_, ctx_);
+    else
+      eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_);
+    destroyGLObjects();
     eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy_, ctx_);
     ctx_ = EGL_NO_CONTEXT;
   }
+  if (pbuf_ != EGL_NO_SURFACE) {
+    eglDestroySurface(dpy_, pbuf_);
+    pbuf_ = EGL_NO_SURFACE;
+  }
   eglTerminate(dpy_);
   dpy_ = EGL_NO_DISPLAY;
   ready_ = false;
+}
+
+bool Renderer::initSurfaceless(std::string &err) {
+#ifndef EGL_PLATFORM_SURFACELESS_MESA
+#define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
+#endif
+  auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
+      eglGetProcAddress("eglGetPlatformDisplayEXT"));
+  bool initialized = false;
+  EGLint major = 0, minor = 0;
+  if (getPlatformDisplay) {
+    dpy_ = getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+    if (dpy_ != EGL_NO_DISPLAY && eglInitialize(dpy_, &major, &minor)) {
+      initialized = true;
+    } else if (dpy_ != EGL_NO_DISPLAY) {
+      eglTerminate(dpy_);
+      dpy_ = EGL_NO_DISPLAY;
+    }
+  }
+  if (!initialized) {
+    dpy_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (dpy_ == EGL_NO_DISPLAY || !eglInitialize(dpy_, &major, &minor)) {
+      err = "EGL: failed to initialize surfaceless or default display";
+      if (dpy_ != EGL_NO_DISPLAY) {
+        eglTerminate(dpy_);
+        dpy_ = EGL_NO_DISPLAY;
+      }
+      return false;
+    }
+  }
+  if (!eglBindAPI(EGL_OPENGL_ES_API)) {
+    err = "EGL: OpenGL ES API unavailable";
+    shutdown();
+    return false;
+  }
+  const EGLint cfgAttrPb[] = {EGL_SURFACE_TYPE,    EGL_PBUFFER_BIT,
+                              EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                              EGL_RED_SIZE,        8,
+                              EGL_GREEN_SIZE,      8,
+                              EGL_BLUE_SIZE,       8,
+                              EGL_ALPHA_SIZE,      8,
+                              EGL_NONE};
+  const EGLint cfgAttrAny[] = {EGL_SURFACE_TYPE,    EGL_DONT_CARE,
+                               EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                               EGL_RED_SIZE,        8,
+                               EGL_GREEN_SIZE,      8,
+                               EGL_BLUE_SIZE,       8,
+                               EGL_ALPHA_SIZE,      8,
+                               EGL_NONE};
+  EGLint n = 0;
+  if ((!eglChooseConfig(dpy_, cfgAttrPb, &cfg_, 1, &n) || n < 1) &&
+      (!eglChooseConfig(dpy_, cfgAttrAny, &cfg_, 1, &n) || n < 1)) {
+    err = "EGL: no GLES3-capable offscreen config";
+    shutdown();
+    return false;
+  }
+  const EGLint ctxAttr[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE};
+  ctx_ = eglCreateContext(dpy_, cfg_, EGL_NO_CONTEXT, ctxAttr);
+  if (ctx_ == EGL_NO_CONTEXT) {
+    err = "EGL: cannot create offscreen GLES 3.0 context (0x" + std::to_string(eglGetError()) + ")";
+    shutdown();
+    return false;
+  }
+  if (!eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_)) {
+    const EGLint pbAttr[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    pbuf_ = eglCreatePbufferSurface(dpy_, cfg_, pbAttr);
+    if (pbuf_ == EGL_NO_SURFACE || !eglMakeCurrent(dpy_, pbuf_, pbuf_, ctx_)) {
+      err = "EGL: cannot make offscreen GLES 3.0 context current";
+      shutdown();
+      return false;
+    }
+  }
+  if (!ensureReady(err)) {
+    shutdown();
+    return false;
+  }
+  return true;
 }
 
 bool Renderer::init(wl_display *wl, std::string &err) {
@@ -872,7 +676,7 @@ bool Renderer::ensureReady(std::string &err) {
       {&pCopy_, kCopyFS, "copy"},       {&pDown_, kDownFS, "down"},
       {&pUp_, kUpFS, "up"},             {&pComp_, kCompositeFS, "composite"},
       {&pText_, kTextFS, "text"},       {&pRRect_, kRRectFS, "rrect"},
-      {&pShapes_, kShapesFS, "shapes"}, {&pCookie_, kCookieFS, "cookie"},
+      {&pShapes_, kShapesFS, "shapes"},
       {&pIcon_, kIconFS, "icon"},
   };
   for (auto &p : progs) {
@@ -1218,7 +1022,8 @@ void Renderer::drawRRect(int W, int H, float cx, float cy, float hw, float hh, f
   drawQuad(pRRect_, qx, qy, qw, qh, W, H, false);
 }
 
-void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi) {
+void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi,
+                      GLuint targetFbo) {
   if (!ready_ || !fi.scene || !fi.pal || !fi.cfg || W <= 0 || H <= 0 || !std::isfinite(scale) ||
       scale <= 0.f) {
     return;
@@ -1232,7 +1037,7 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
   const bool hasDesk = out.deskTex != 0 && out.deskW > 0 && out.deskH > 0;
 
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
   glViewport(0, 0, W, H);
   glDisable(GL_BLEND);
 
@@ -1323,127 +1128,160 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   if (fi.batteryAvailable)
     updateText(out.batText, std::to_string(std::clamp(fi.batteryPercent, 0, 100)), numF);
 
-  // Measure optional quote & status row sizes for ClockLayout.
-  float clockW = 230.f * u, clockH = 230.f * u;
-  if (cfg.clockStyle == ClockStyle::Digital) {
-    const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
-    const float sizeMul = digitalSizeMultiplier(cfg.digital.size);
-    const std::string dispTime =
-        S.clockTimeAnim().currentText.empty() ? fi.clockTimeText : S.clockTimeAnim().currentText;
-    const std::string dispHour =
-        S.clockHourAnim().currentText.empty() ? fi.clockHourText : S.clockHourAnim().currentText;
-    const std::string dispMin =
-        S.clockMinAnim().currentText.empty() ? fi.clockMinText : S.clockMinAnim().currentText;
+  // Measure clock (always curated digital preset locked to Large size).
+  const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
+  const float sizeMul = kDigitalClockSizeMultiplier;
+  const std::string dispTime =
+      S.clockTimeAnim().currentText.empty() ? fi.clockTimeText : S.clockTimeAnim().currentText;
+  const std::string dispHour =
+      S.clockHourAnim().currentText.empty() ? fi.clockHourText : S.clockHourAnim().currentText;
+  const std::string dispMin =
+      S.clockMinAnim().currentText.empty() ? fi.clockMinText : S.clockMinAnim().currentText;
 
-    const std::string digitalFont =
-        resolveFontFamily(preset.preferredFont, preset.fallbackFont, preset.genericFallback);
-    const float datePx = std::max(10.f * scale, preset.datePx * sizeMul * u);
-    const float dateGap = preset.dateGapPx * sizeMul * u;
+  const std::string digitalFont =
+      resolveFontFamily(preset.preferredFont, preset.fallbackFont, preset.genericFallback);
+  const float baseDatePx = std::max(10.f * scale, preset.datePx * sizeMul * u);
+  const float baseDateGap = preset.dateGapPx * sizeMul * u;
+  const float baseSubPx = std::max(14.f * scale, preset.basePx * 0.24f * sizeMul * u);
+  const float baseSubGap = 10.f * u;
 
-    FontSpec df;
-    df.family = digitalFont;
-    df.px = std::max(16.f * scale, preset.basePx * sizeMul * u);
-    df.weight = preset.weight;
-    df.width = preset.width;
-    df.round = preset.roundness;
-    df.letterSpacingEm = preset.letterSpacingEm;
-    df.variable = true;
-    df.tabularDigits = true;
-    df.padding = 4;
+  float effDatePx = baseDatePx;
+  float effDateGap = baseDateGap;
+  float effSubPx = baseSubPx;
+  float effSubGap = baseSubGap;
 
-    const bool hasSideDate =
-        (preset.layout == ClockPresetLayout::EditorialSide) && cfg.digital.showDate &&
-        (!fi.dateWeekdayText.empty() || !fi.dateShortText.empty());
-    float sideDateColW = 0.f;
-    float sideDateColH = 0.f;
-    const float sideGap = dateGap;
-    const float dividerW = std::max(1.f, 1.25f * u);
-    const float sideLineGap = 5.f * sizeMul * u;
+  FontSpec df;
+  df.family = digitalFont;
+  df.px = std::max(16.f * scale, preset.basePx * sizeMul * u);
+  df.weight = preset.weight;
+  df.width = preset.width;
+  df.round = preset.roundness;
+  df.letterSpacingEm = preset.letterSpacingEm;
+  df.variable = true;
+  df.tabularDigits = true;
+  df.padding = 4;
 
-    auto updateSideDate = [&](float px) {
-      FontSpec wf;
-      wf.family = digitalFont;
-      wf.px = std::max(9.f * scale, px);
-      wf.weight = 650;
-      wf.variable = false;
-      wf.padding = 3;
-      updateText(out.dateWeekday, fi.dateWeekdayText, wf);
+  const bool hasSideDate =
+      (preset.layout == ClockPresetLayout::EditorialSide) && cfg.digital.showDate &&
+      (!fi.dateWeekdayText.empty() || !fi.dateShortText.empty());
+  const bool hasStackedSub =
+      (preset.layout == ClockPresetLayout::Stacked) && !fi.clockSubText.empty();
+  const bool hasBottomDate = cfg.digital.showDate &&
+                             preset.layout != ClockPresetLayout::EditorialSide &&
+                             !fi.dateLongText.empty();
 
-      FontSpec sf = wf;
-      sf.weight = 500;
-      updateText(out.dateShort, fi.dateShortText, sf);
+  float sideDateColW = 0.f;
+  float sideDateColH = 0.f;
+  const float dividerW = std::max(1.f, 1.25f * u);
+  const float sideLineGap = 5.f * sizeMul * u;
 
-      sideDateColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
-      sideDateColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
-    };
+  auto updateSideDate = [&](float px) {
+    FontSpec wf;
+    wf.family = digitalFont;
+    wf.px = std::max(9.f * scale, px);
+    wf.weight = 650;
+    wf.variable = false;
+    wf.padding = 3;
+    updateText(out.dateWeekday, fi.dateWeekdayText, wf);
 
-    if (hasSideDate)
-      updateSideDate(datePx);
+    FontSpec sf = wf;
+    sf.weight = 500;
+    updateText(out.dateShort, fi.dateShortText, sf);
 
-    auto measureDigital = [&]() {
-      if (preset.layout == ClockPresetLayout::Stacked) {
-        updateText(out.clockHour, dispHour, df);
-        updateText(out.clockMin, dispMin, df);
-        const float avgLineInk = 0.5f * (inkH(out.clockHour) + inkH(out.clockMin));
-        const float lineGap =
-            std::max(2.f * u, float(df.px) * preset.lineGapRatio - avgLineInk);
-        clockW = std::max(inkW(out.clockHour), inkW(out.clockMin));
-        clockH = inkH(out.clockHour) + lineGap + inkH(out.clockMin);
-      } else {
-        updateText(out.clockTime, dispTime, df);
-        clockW = inkW(out.clockTime);
-        clockH = inkH(out.clockTime);
-        if (hasSideDate) {
-          clockW += sideGap + dividerW + sideGap + sideDateColW;
-          clockH = std::max(clockH, sideDateColH);
-        }
+    sideDateColW = std::max(inkW(out.dateWeekday), inkW(out.dateShort));
+    sideDateColH = inkH(out.dateWeekday) + sideLineGap + inkH(out.dateShort);
+  };
+
+  auto updateStackedSub = [&](float px) {
+    FontSpec sf;
+    sf.family = digitalFont;
+    sf.px = std::max(10.f * scale, px);
+    sf.weight = 650;
+    sf.variable = true;
+    sf.tabularDigits = true;
+    sf.padding = 3;
+    updateText(out.clockSub, fi.clockSubText, sf);
+  };
+
+  auto updateBottomDate = [&](float px) {
+    FontSpec ddf;
+    ddf.family = digitalFont;
+    ddf.px = std::max(10.f * scale, px);
+    ddf.weight = 500;
+    ddf.variable = false;
+    ddf.padding = 3;
+    updateText(out.dateLong, fi.dateLongText, ddf);
+  };
+
+  if (hasSideDate)
+    updateSideDate(effDatePx);
+  if (hasStackedSub)
+    updateStackedSub(effSubPx);
+  if (hasBottomDate)
+    updateBottomDate(effDatePx);
+
+  float clockW = 180.f * u, clockH = 130.f * u;
+  auto measureDigital = [&]() {
+    if (preset.layout == ClockPresetLayout::Stacked) {
+      updateText(out.clockHour, dispHour, df);
+      updateText(out.clockMin, dispMin, df);
+      const float avgLineInk = 0.5f * (inkH(out.clockHour) + inkH(out.clockMin));
+      const float lineGap = std::max(2.f * u, float(df.px) * preset.lineGapRatio - avgLineInk);
+      clockW = std::max(inkW(out.clockHour), inkW(out.clockMin));
+      clockH = inkH(out.clockHour) + lineGap + inkH(out.clockMin);
+      if (hasStackedSub) {
+        clockW = std::max(clockW, inkW(out.clockSub));
+        clockH += effSubGap + inkH(out.clockSub);
       }
-    };
-
-    measureDigital();
-    const float maxAllowedW = float(W) * 0.86f;
-    if (clockW > maxAllowedW && clockW > 1.f) {
-      float shrink = maxAllowedW / clockW;
-      df.px = std::max(double(16.f * scale), df.px * double(shrink));
-      if (hasSideDate && shrink < 0.95f)
-        updateSideDate(datePx * shrink);
-      measureDigital();
+    } else {
+      updateText(out.clockTime, dispTime, df);
+      clockW = inkW(out.clockTime);
+      clockH = inkH(out.clockTime);
+      if (hasSideDate) {
+        clockW += effDateGap + dividerW + effDateGap + sideDateColW;
+        clockH = std::max(clockH, sideDateColH);
+      }
     }
-
-    if (cfg.digital.showDate && preset.layout != ClockPresetLayout::EditorialSide &&
-        !fi.dateLongText.empty()) {
-      FontSpec ddf;
-      ddf.family = digitalFont;
-      ddf.px = datePx;
-      ddf.weight = 500;
-      ddf.variable = false;
-      ddf.padding = 3;
-      updateText(out.dateLong, fi.dateLongText, ddf);
+    if (hasBottomDate) {
       clockW = std::max(clockW, inkW(out.dateLong));
-      clockH += dateGap + inkH(out.dateLong);
+      clockH += effDateGap + inkH(out.dateLong);
     }
+  };
+
+  measureDigital();
+  const float maxAllowedW = float(W) * 0.86f;
+  const float maxAllowedH = float(H) * 0.54f;
+  if ((clockW > maxAllowedW || clockH > maxAllowedH) && clockW > 1.f && clockH > 1.f) {
+    float shrinkW = clockW > maxAllowedW ? (maxAllowedW / clockW) : 1.f;
+    float shrinkH = clockH > maxAllowedH ? (maxAllowedH / clockH) : 1.f;
+    float shrink = std::min(shrinkW, shrinkH);
+    df.px = std::max(double(16.f * scale), df.px * double(shrink));
+    effDatePx = baseDatePx * shrink;
+    effDateGap = baseDateGap * shrink;
+    effSubPx = baseSubPx * shrink;
+    effSubGap = baseSubGap * shrink;
+    if (hasSideDate)
+      updateSideDate(effDatePx);
+    if (hasStackedSub)
+      updateStackedSub(effSubPx);
+    if (hasBottomDate)
+      updateBottomDate(effDatePx);
+    measureDigital();
   }
 
   float quoteW = 0.f, quoteH = 0.f;
   if (cfg.quoteEnable && !cfg.quoteText.empty()) {
-    updateSymbol(out.quoteIcon, "format_quote", 22.f * u, false);
     FontSpec qf;
-    qf.family = cfg.clockStyle == ClockStyle::Cookie ? cfg.fontReading : cfg.fontExpressive;
-    qf.px = std::max(10.f * scale, (cfg.clockStyle == ClockStyle::Cookie ? 17.f : 16.f) * u);
+    qf.family = cfg.fontExpressive;
+    qf.px = std::max(10.f * scale, 16.f * u);
     qf.weight = 400;
     qf.variable = false;
     qf.padding = 2;
     qf.maxWidth = int(std::max(120.f * scale, float(W) * 0.7f));
     updateText(out.quoteText, cfg.quoteText, qf);
-    if (cfg.clockStyle == ClockStyle::Cookie) {
-      quoteW = inkW(out.quoteIcon) + inkW(out.quoteText) + 4.f * u + 16.f * u;
-      quoteH = std::max(inkH(out.quoteIcon), inkH(out.quoteText)) + 8.f * u;
-    } else {
-      quoteW = inkW(out.quoteText);
-      quoteH = inkH(out.quoteText);
-    }
-    if (cfg.clockStyle == ClockStyle::Digital)
-      clockW = std::max(clockW, quoteW);
+    quoteW = inkW(out.quoteText);
+    quoteH = inkH(out.quoteText);
+    clockW = std::max(clockW, quoteW);
   }
 
   LockMetrics lm;
@@ -1491,7 +1329,17 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   }
   fi.layout = L;
 
-  drawClock(out, fi, ac, W, H, scale, u, L);
+  drawDigitalClock(out, fi, ac, W, H, scale, u, L.clock.clockBox, S.clockAlpha(),
+                   effSubGap, effDateGap);
+  if (S.clockAlpha() > 0.002f && cfg.quoteEnable && !cfg.quoteText.empty() &&
+      L.clock.quoteBox.valid()) {
+    const Box &qb = L.clock.quoteBox;
+    const float qy = qb.cy() + S.clockOffsetY() * u;
+    Xform xf{qb.cx(), qy, 1.f, 0.f};
+    blitTextRaised(pText_, out.quoteText, qb.cx() - float(out.quoteText.w) * 0.5f,
+                   qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnLayer0, ac.colShadow,
+                   S.clockAlpha(), u, W, H);
+  }
   drawNotifications(out, fi, ac, W, H, scale, u);
   drawToolbars(out, fi, ac, W, H, scale, u, L);
 
@@ -1506,253 +1354,30 @@ void Renderer::drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceCol
   if (alpha <= 0.002f)
     return;
 
-  if (cfg.clockStyle == ClockStyle::Cookie)
-    drawCookieClock(out, fi, ac, W, H, scale, u, L.clock.clockBox, alpha);
-  else
-    drawDigitalClock(out, fi, ac, W, H, scale, u, L.clock.clockBox, alpha);
+  const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
+  drawDigitalClock(out, fi, ac, W, H, scale, u, L.clock.clockBox, alpha, 10.f * u,
+                   preset.dateGapPx * kDigitalClockSizeMultiplier * u);
 
-  // CookieQuote (Cookie style draws a shadowed secondaryContainer pill below cookie)
   if (cfg.quoteEnable && !cfg.quoteText.empty() && L.clock.quoteBox.valid()) {
     const Box &qb = L.clock.quoteBox;
     const float qy = qb.cy() + S.clockOffsetY() * u;
-    if (cfg.clockStyle == ClockStyle::Cookie) {
-      drawRRect(W, H, qb.cx(), qy, qb.w * 0.5f, qb.h * 0.5f, 12.f * u,
-                ac.colSecondaryContainer, ac.colShadow, 2.f * u, 12.f * u, 0.f, {0, 0, 0, 0}, 0.f,
-                alpha);
-      float contentW = inkW(out.quoteIcon) + inkW(out.quoteText) + 4.f * u;
-      float startX = qb.cx() - contentW * 0.5f;
-      Xform xf{qb.cx(), qy, 1.f, 0.f};
-      blitText(pText_, out.quoteIcon, startX - texPad(out.quoteIcon),
-               qy - float(out.quoteIcon.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
-      blitText(pText_, out.quoteText,
-               startX + inkW(out.quoteIcon) + 4.f * u - texPad(out.quoteText),
-               qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnSecondaryContainer, alpha, W, H);
-    } else {
-      Xform xf{qb.cx(), qy, 1.f, 0.f};
-      blitTextRaised(pText_, out.quoteText, qb.cx() - float(out.quoteText.w) * 0.5f,
-                     qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnLayer0, ac.colShadow,
-                     alpha, u, W, H);
-    }
-  }
-
-}
-
-void Renderer::drawCookieClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
-                               int W, int H, float scale, float u, const Box &box, float alpha) {
-  (void)scale;
-  const Scene &S = *fi.scene;
-  const LockConfig &cfg = *fi.cfg;
-  const CookieConfig &ck = cfg.cookie;
-
-  const float clkScale = S.clockScale();
-  const float clkY = S.clockOffsetY() * u;
-  Box sb = box;
-  sb.w = box.w * clkScale;
-  sb.h = box.h * clkScale;
-  sb.x = box.cx() - sb.w * 0.5f;
-  sb.y = box.cy() - sb.h * 0.5f + clkY;
-
-  const float size = std::min(sb.w, sb.h);
-  const float uClk = size / 230.f;
-  const float rad = size * 0.5f;
-  const float cx = sb.cx(), cy = sb.cy();
-  const float pad = 20.f * uClk;
-  const float qSize = (rad + pad) * 2.f;
-
-  const int dStyle = dialStyleId(ck.dialNumberStyle);
-  const int hStyle = hourStyleId(ck.hourHandStyle);
-  const int mStyle = minStyleId(ck.minuteHandStyle);
-  const int sStyle = cfg.secondPrecision ? secStyleId(ck.secondHandStyle) : 0;
-
-  const float hourAng = S.hourAngleDeg() * kDeg2Rad;
-  const float minAng = S.minuteAngleDeg() * kDeg2Rad;
-  const float secAng = (float(fi.second) * 6.f + 90.f) * kDeg2Rad;
-  const Rgba centerDotCol = (ck.minuteHandStyle == "medium") ? ac.cookieBg : ac.cookieMinuteHand;
-
-  auto runCookiePass = [&](int pass) {
-    glUseProgram(pCookie_);
-    setU2(pCookie_, "uCenter", qSize * 0.5f, qSize * 0.5f);
-    setU1(pCookie_, "uR", rad);
-    setU1(pCookie_, "uScale", uClk);
-    setU1i(pCookie_, "uSides", ck.sides);
-    setU1i(pCookie_, "uUseSine", ck.useSineCookie ? 1 : 0);
-    setU1(pCookie_, "uCookieRot", S.cookieRotationDeg() * kDeg2Rad);
-    setU1i(pCookie_, "uDialStyle", dStyle);
-    setU1i(pCookie_, "uHourMarks", ck.hourMarks ? 1 : 0);
-    setU1i(pCookie_, "uHourStyle", hStyle);
-    setU1i(pCookie_, "uMinStyle", mStyle);
-    setU1i(pCookie_, "uSecStyle", sStyle);
-    setU1(pCookie_, "uHourAng", hourAng);
-    setU1(pCookie_, "uMinAng", minAng);
-    setU1(pCookie_, "uSecAng", secAng);
-    setU1i(pCookie_, "uPass", pass);
-    setUC(pCookie_, "uBgCol", ac.cookieBg);
-    setUC(pCookie_, "uOnBgCol", ac.cookieOnBg);
-    setUC(pCookie_, "uShadowCol", ac.colShadow);
-    setUC(pCookie_, "uHourMarkBg", ac.cookieOnBg);
-    setUC(pCookie_, "uHourMarkFg", qMix(ac.cookieInfo, ac.cookieOnBg, 0.5f));
-    setUC(pCookie_, "uHourCol", ac.cookieHourHand);
-    setUC(pCookie_, "uMinCol", ac.cookieMinuteHand);
-    setUC(pCookie_, "uSecCol", ac.cookieSecondHand);
-    setUC(pCookie_, "uCenterCol", centerDotCol);
-    setU1(pCookie_, "uAlpha", alpha);
-    drawQuad(pCookie_, cx - qSize * 0.5f, cy - qSize * 0.5f, qSize, qSize, W, H, false);
-  };
-
-  // Pass 0: cookie body, shadow, minute marks, optional hour marks ring, hollow hour hand
-  runCookiePass(0);
-
-  // BigHourNumbers (3, 6, 9, 12) when dialNumberStyle == "numbers"
-  if (ck.dialNumberStyle == "numbers") {
-    FontSpec nf;
-    nf.family = cfg.fontReading;
-    nf.px = std::max(14.f, 80.f * uClk);
-    nf.weight = 900;
-    nf.variable = false;
-    nf.padding = 2;
-    const char *labels[4] = {"3", "6", "9", "12"};
-    const float angles[4] = {0.f, kPi * 0.5f, kPi, -kPi * 0.5f};
-    const float rOff = rad - 10.f * uClk - 40.f * uClk;
-    Xform xf{cx, cy, 1.f, 0.f};
-    for (int i = 0; i < 4; ++i) {
-      updateText(out.bigNum[i], labels[i], nf);
-      float bx = cx + std::cos(angles[i]) * rOff;
-      float by = cy + std::sin(angles[i]) * rOff;
-      blitText(pText_, out.bigNum[i], bx - float(out.bigNum[i].w) * 0.5f,
-               by - float(out.bigNum[i].h) * 0.5f, xf, ac.cookieOnBg, alpha, W, H);
-    }
-  }
-
-    // TimeColumn digits in the middle (stacked HH / MM / optional AM|PM)
-  if (ck.timeIndicators) {
-    FontSpec tf;
-    tf.family = cfg.fontExpressive;
-    tf.px = std::max(12.f * scale, (ck.hourMarks ? 40.f : 68.f) * uClk);
-    tf.weight = 700;
-    tf.variable = false;
-    tf.tabularDigits = true;
-    tf.padding = 2;
-    updateText(out.clockHour, fi.clockHourText, tf);
-    updateText(out.clockMin, fi.clockMinText, tf);
-    // Positive ink-to-ink spacing (bitmaps are already tightly cropped to ink bounds).
-    float spacing = 4.f * uClk;
-    float totalH = inkH(out.clockHour) + spacing + inkH(out.clockMin);
-    bool hasAmPm = !fi.clockAmPmText.empty();
-    if (hasAmPm) {
-      FontSpec af = tf;
-      af.px = std::max(10.f * scale, (ck.hourMarks ? 20.f : 26.f) * uClk);
-      updateText(out.clockAmPm, fi.clockAmPmText, af);
-      totalH += spacing * 0.75f + inkH(out.clockAmPm);
-    }
-    float y = cy - totalH * 0.5f;
-    Xform xf{cx, cy, 1.f, 0.f};
-    blitText(pText_, out.clockHour, cx - float(out.clockHour.w) * 0.5f,
-             y - texPad(out.clockHour), xf, ac.cookieInfo, alpha, W, H);
-    y += inkH(out.clockHour) + spacing;
-    blitText(pText_, out.clockMin, cx - float(out.clockMin.w) * 0.5f,
-             y - texPad(out.clockMin), xf, ac.cookieInfo, alpha, W, H);
-    if (hasAmPm) {
-      y += inkH(out.clockMin) + spacing * 0.75f;
-      blitText(pText_, out.clockAmPm, cx - float(out.clockAmPm.w) * 0.5f,
-               y - texPad(out.clockAmPm), xf, ac.cookieInfo, alpha, W, H);
-    }
-  }
-
-  // Pass 1: hands + center dot
-  runCookiePass(1);
-
-  // DateIndicator (bubble | rect | border | hide)
-  if (ck.dateStyle == "bubble") {
-    const float bSz = 64.f * uClk;
-    auto drawBubble = [&](float bx, float by, int shapeId, Rgba bg, Rgba fg, TextTex &tx,
-                          const std::string &str) {
-      float ua[kMaxShapeInstances * 4] = {};
-      float ub[kMaxShapeInstances * 4] = {};
-      ua[0] = bSz * 0.5f;
-      ua[1] = bSz * 0.5f;
-      ua[2] = bSz * 0.5f;
-      ua[3] = 0.f;
-      ub[0] = float(shapeId);
-      ub[1] = 1.f;
-      ub[2] = 0.f;
-      ub[3] = 0.f;
-      glUseProgram(pShapes_);
-      setU1i(pShapes_, "uN", 1);
-      glUniform4fv(glGetUniformLocation(pShapes_, "uA"), kMaxShapeInstances, ua);
-      glUniform4fv(glGetUniformLocation(pShapes_, "uB"), kMaxShapeInstances, ub);
-      setUC(pShapes_, "uColStart", bg);
-      setUC(pShapes_, "uColEnd", bg);
-      setU4(pShapes_, "uClipBox", bSz * 0.5f, bSz * 0.5f, 1e5f, 1e5f);
-      setU1(pShapes_, "uClipR", 0.f);
-      setU1(pShapes_, "uAlpha", alpha);
-      drawQuad(pShapes_, bx, by, bSz, bSz, W, H, false);
-
-      FontSpec bf;
-      bf.family = cfg.fontExpressive;
-      bf.px = std::max(10.f, 30.f * uClk);
-      bf.weight = 900;
-      bf.variable = false;
-      bf.padding = 2;
-      updateText(tx, str, bf);
-      Xform xf{bx + bSz * 0.5f, by + bSz * 0.5f, 1.f, 0.f};
-      blitText(pText_, tx, bx + (bSz - float(tx.w)) * 0.5f, by + (bSz - float(tx.h)) * 0.5f, xf,
-               fg, alpha, W, H);
-    };
-    drawBubble(sb.x, sb.y, PwPentagon, ac.colTertiaryContainer, ac.colOnTertiaryContainer,
-               out.dayBubble, fi.dayNumText);
-    drawBubble(sb.x + sb.w - bSz, sb.y + sb.h - bSz, PwCookiePill, ac.colSecondaryContainer,
-               ac.colOnSecondaryContainer, out.monthBubble, fi.monthNumText);
-  } else if (ck.dateStyle == "rect") {
-    float rw = 45.f * uClk, rh = 30.f * uClk;
-    float rcx = sb.x + sb.w - 10.f * uClk - rw * 0.5f;
-    float rcy = cy;
-    drawRRect(W, H, rcx, rcy, rw * 0.5f, rh * 0.5f, 12.f * uClk, ac.cookieRectDateBg,
-              {0, 0, 0, 0}, 0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
-    FontSpec rf;
-    rf.family = cfg.fontExpressive;
-    rf.px = std::max(10.f, 20.f * uClk);
-    rf.weight = 1000;
-    rf.variable = false;
-    rf.padding = 2;
-    updateText(out.rectDate, fi.rectDayText, rf);
-    Xform xf{rcx, rcy, 1.f, 0.f};
-    blitText(pText_, out.rectDate, rcx - float(out.rectDate.w) * 0.5f,
-             rcy - float(out.rectDate.h) * 0.5f, xf, ac.cookieRectDateFg, alpha, W, H);
-  } else if (ck.dateStyle == "border" && !fi.borderDateText.empty()) {
-    auto chars = splitUtf8Chars(fi.borderDateText, OutputGL::kMaxBorderChars);
-    float rText = 90.f * uClk;
-    float angleStep = 12.f * kDeg2Rad;
-    float baseRot = cfg.secondPrecision
-                        ? ((6.f * float(fi.second) + 180.f) * kDeg2Rad -
-                           angleStep * float(chars.size()) * 0.5f)
-                        : 0.f;
-    FontSpec bf;
-    bf.family = cfg.fontTitle;
-    bf.px = std::max(10.f, 30.f * uClk);
-    bf.weight = 550;
-    bf.variable = true;
-    bf.padding = 2;
-    Xform xf{cx, cy, 1.f, 0.f};
-    for (size_t i = 0; i < chars.size(); ++i) {
-      updateText(out.borderChar[i], chars[i], bf);
-      float ang = float(i) * angleStep - kPi * 0.5f + baseRot;
-      float bx = cx + rText * std::cos(ang);
-      float by = cy + rText * std::sin(ang);
-      blitText(pText_, out.borderChar[i], bx - float(out.borderChar[i].w) * 0.5f,
-               by - float(out.borderChar[i].h) * 0.5f, xf, ac.cookieInfo, alpha, W, H,
-               ang + kPi * 0.5f);
-    }
+    Xform xf{qb.cx(), qy, 1.f, 0.f};
+    blitTextRaised(pText_, out.quoteText, qb.cx() - float(out.quoteText.w) * 0.5f,
+                   qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnLayer0, ac.colShadow,
+                   alpha, u, W, H);
   }
 }
 
 void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
-                                int W, int H, float scale, float u, const Box &box, float alpha) {
+                                int W, int H, float scale, float u, const Box &box, float alpha,
+                                float subGap, float dateGap) {
   (void)scale;
+  if (alpha <= 0.002f)
+    return;
   const Scene &S = *fi.scene;
   const LockConfig &cfg = *fi.cfg;
   const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
-  const float sizeMul = digitalSizeMultiplier(cfg.digital.size);
-  const float dateGap = preset.dateGapPx * sizeMul * u;
+  const float sizeMul = kDigitalClockSizeMultiplier;
   Rgba fg = clockColor(*fi.pal, cfg.digital.colorRole);
   Rgba dateFg = withAlpha(fg, 0.86f);
   const float clkScale = S.clockScale();
@@ -1761,11 +1386,13 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
 
   float y = box.y;
   if (preset.layout == ClockPresetLayout::Stacked) {
-    float effDateH =
-        (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex)
-            ? (dateGap + inkH(out.dateLong))
-            : 0.f;
-    float timeStackH = std::max(0.f, box.h - effDateH);
+    float effSubH = (!fi.clockSubText.empty() && out.clockSub.tex)
+                        ? (subGap + inkH(out.clockSub))
+                        : 0.f;
+    float effDateH = (cfg.digital.showDate && !fi.dateLongText.empty() && out.dateLong.tex)
+                         ? (dateGap + inkH(out.dateLong))
+                         : 0.f;
+    float timeStackH = std::max(0.f, box.h - effSubH - effDateH);
     float lineGap = std::max(2.f * u, timeStackH - inkH(out.clockHour) - inkH(out.clockMin));
 
     Xform hxf = xf;
@@ -1781,6 +1408,14 @@ void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const Appear
     blitTextRaised(pText_, out.clockMin, box.cx() - float(out.clockMin.w) * 0.5f,
                    y - texPad(out.clockMin), mxf, fg, ac.colShadow, mAlpha, u, W, H);
     y += inkH(out.clockMin);
+
+    if (effSubH > 0.f) {
+      y += subGap;
+      blitTextRaised(pText_, out.clockSub, box.cx() - float(out.clockSub.w) * 0.5f,
+                     y - texPad(out.clockSub), xf, withAlpha(fg, 0.88f), ac.colShadow, alpha, u,
+                     W, H);
+      y += inkH(out.clockSub);
+    }
 
     if (effDateH > 0.f) {
       y += dateGap;
@@ -2059,56 +1694,66 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
   const Palette &pal = *fi.pal;
   const LockConfig &cfg = *fi.cfg;
   const float alpha = S.clockAlpha();
-  if (!cfg.showNotifications || cfg.maxNotifications <= 0 || alpha <= 0.002f ||
-      fi.notifications.empty())
+  if (!cfg.showNotifications || alpha <= 0.002f || fi.notifications.empty())
     return;
 
-  const size_t shown = std::min<size_t>(fi.notifications.size(),
-                                        size_t(std::min(cfg.maxNotifications, OutputGL::kMaxNotifs)));
+  const size_t shown = std::min<size_t>(fi.notifications.size(), size_t(kMaxNotificationGroups));
   const int extra = int(fi.notifications.size()) - int(shown);
-  const float cardW = std::clamp(0.22f * float(W), 240.f * u, 340.f * u);
-  const float cardHh = 30.f * u;
-  const float cardR = 18.f * u;
-  const float iconR = 17.f * u;
-  const float padX = 12.f * u;
+
+  // Top-center borderless, shadowless tonal M3 Expressive pills matching the bottom password bar.
+  const Rgba noCol{0, 0, 0, 0};
+  const float pillW = std::min(float(W) - 32.f * u,
+                               std::max(260.f * scale,
+                                        std::clamp(0.22f * float(W), 280.f * u, 380.f * u)));
+  const float pillHh = std::max(20.f * scale, 24.f * u);
+  const float pillR = pillHh;
+  const float padInset = std::max(6.f * scale, 7.f * u);
+  const float iconR = std::max(10.f * scale, pillHh - padInset);
+  const float padRight = 14.f * u;
   const float gap = 8.f * u;
-  const float right = float(W) - std::min(40.f * u, 0.025f * float(W));
-  const float cx = right - cardW * 0.5f;
-  const float top = 0.055f * float(H);
+  const float cx = float(W) * 0.5f;
+  const float pillLeft = cx - pillW * 0.5f;
+  const float pillRight = cx + pillW * 0.5f;
+  const float top = std::clamp(0.032f * float(H), 20.f * u, 40.f * u);
 
   FontSpec appF;
   appF.family = cfg.fontMain;
-  appF.px = std::clamp(14.f * u, 10.f * scale, 18.f * scale);
-  appF.weight = 600;
+  appF.px = std::clamp(14.f * u, 11.f * scale, 17.f * scale);
+  appF.weight = 550;
   appF.variable = false;
   appF.padding = 2;
 
   FontSpec metaF = appF;
-  metaF.weight = 400;
-  metaF.px = std::clamp(11.5f * u, 9.f * scale, 14.f * scale);
+  metaF.weight = 450;
+  metaF.px = std::clamp(12.f * u, 10.f * scale, 14.f * scale);
 
   FontSpec monoF = appF;
-  monoF.px = std::clamp(14.5f * u, 10.f * scale, 19.f * scale);
+  monoF.weight = 600;
+  monoF.px = std::clamp(13.5f * u, 10.f * scale, 17.f * scale);
 
   FontSpec badgeF = metaF;
   badgeF.weight = 650;
-  badgeF.px = std::clamp(10.f * u, 8.f * scale, 12.f * scale);
+  badgeF.px = std::clamp(11.f * u, 9.f * scale, 13.f * scale);
 
-  updateSymbol(out.notifFallback, "notifications", 18.f * u, false);
+  updateSymbol(out.notifFallback, "notifications", std::round(iconR * 1.15f), false);
 
   for (size_t i = 0; i < shown; ++i) {
     const NotifGroup &g = fi.notifications[i];
-    const float cardCy = top + cardHh + float(i) * (cardHh * 2.f + gap);
-    drawRRect(W, H, cx, cardCy, cardW * 0.5f, cardHh, cardR, ac.colSurfaceContainer, ac.colShadow,
-              1.f * u, 9.f * u, 0.f, {0, 0, 0, 0}, 0.f, alpha);
+    const float cardCy = top + pillHh + float(i) * (pillHh * 2.f + gap);
 
-    const float iconCx = cx - cardW * 0.5f + padX + iconR;
-    drawRRect(W, H, iconCx, cardCy, iconR, iconR, iconR, ac.colSecondaryContainer, {0, 0, 0, 0},
-              0.f, 0.f, 0.f, {0, 0, 0, 0}, 0.f, alpha);
+    // Outer pill surface: strictly borderless & shadowless.
+    drawRRect(W, H, cx, cardCy, pillW * 0.5f, pillHh, pillR, ac.colSurfaceContainer, noCol, 0.f,
+              0.f, 0.f, noCol, 0.f, alpha);
 
-    updateIcon(out.notifIcon[i], g.icon, int(std::ceil(20.f * u)));
+    // Leading circular app icon badge (concentric with outer pill radius).
+    const float iconCx = pillLeft + padInset + iconR;
+    drawRRect(W, H, iconCx, cardCy, iconR, iconR, iconR, ac.colSecondaryContainer, noCol, 0.f,
+              0.f, 0.f, noCol, 0.f, alpha);
+
+    const int iconPx = std::max(12, int(std::round(iconR * 1.25f)));
+    updateIcon(out.notifIcon[i], g.icon, iconPx);
     if (out.notifIcon[i].tex && out.notifIcon[i].w > 0) {
-      const float sz = 20.f * u;
+      const float sz = float(iconPx);
       glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, out.notifIcon[i].tex);
       glUseProgram(pIcon_);
@@ -2129,44 +1774,52 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
                W, H);
     }
 
+    // Trailing age label on the single horizontal centerline.
     updateText(out.notifMeta[i], g.ageLabel, metaF);
-    const float textX = iconCx + iconR + 10.f * u;
-    const float textRight = cx + cardW * 0.5f - padX;
-    FontSpec nameF = appF;
-    nameF.maxWidth = std::max(32, int(textRight - textX - 4.f * u));
-    updateText(out.notifApp[i], g.app, nameF);
+    const float ageRight = pillRight - padRight;
+    const float ageLeft = ageRight - inkW(out.notifMeta[i]);
     Xform txf{cx, cardCy, 1.f, 0.f};
-    blitText(pText_, out.notifMeta[i],
-             textRight - inkW(out.notifMeta[i]) - texPad(out.notifMeta[i]),
-             cardCy - 10.f * u - float(out.notifMeta[i].h) * 0.5f, txf, ac.colOnSurfaceVariant,
-             alpha, W, H);
-    blitText(pText_, out.notifApp[i], textX - texPad(out.notifApp[i]),
-             cardCy + 7.f * u - float(out.notifApp[i].h) * 0.5f, txf, pal.onSurface, alpha, W, H);
+    blitText(pText_, out.notifMeta[i], ageLeft - texPad(out.notifMeta[i]),
+             cardCy - float(out.notifMeta[i].h) * 0.5f, txf, ac.colOnSurfaceVariant, alpha, W, H);
 
+    // Optional inline tonal count pill immediately left of the age label.
+    float nameMaxRight = ageLeft - 10.f * u;
     if (g.count > 1) {
       std::string cnt = g.count > 9 ? "9+" : std::to_string(g.count);
       updateText(out.notifCount[i], cnt, badgeF);
-      float bCx = iconCx + iconR * 0.80f, bCy = cardCy - iconR * 0.80f, bR = 8.5f * u;
-      drawRRect(W, H, bCx, bCy, bR, bR, bR, ac.colPrimary, {0, 0, 0, 0}, 0.f, 0.f, 0.f,
-                {0, 0, 0, 0}, 0.f, alpha);
-      Xform bxf{bCx, bCy, 1.f, 0.f};
+      const float bHh = std::max(9.f * scale, 10.f * u);
+      const float bHw = std::max(bHh, inkW(out.notifCount[i]) * 0.5f + 7.f * u);
+      const float bRight = ageLeft - 8.f * u;
+      const float bCx = bRight - bHw;
+      drawRRect(W, H, bCx, cardCy, bHw, bHh, bHh, pal.primaryContainer, noCol, 0.f, 0.f, 0.f,
+                noCol, 0.f, alpha);
+      Xform bxf{bCx, cardCy, 1.f, 0.f};
       blitText(pText_, out.notifCount[i], bCx - float(out.notifCount[i].w) * 0.5f,
-               bCy - float(out.notifCount[i].h) * 0.5f, bxf, ac.colOnPrimary, alpha, W, H);
+               cardCy - float(out.notifCount[i].h) * 0.5f, bxf, pal.onPrimaryContainer, alpha, W,
+               H);
+      nameMaxRight = (bRight - bHw * 2.f) - 10.f * u;
     }
+
+    // Redacted app name left-aligned on the same centerline, ellipsized before badges.
+    const float textX = iconCx + iconR + 10.f * u;
+    FontSpec nameF = appF;
+    nameF.maxWidth = std::max(32, int(nameMaxRight - textX));
+    updateText(out.notifApp[i], g.app, nameF);
+    blitText(pText_, out.notifApp[i], textX - texPad(out.notifApp[i]),
+             cardCy - float(out.notifApp[i].h) * 0.5f, txf, pal.onSurface, alpha, W, H);
   }
 
   if (extra > 0) {
     FontSpec moreF = metaF;
     moreF.weight = 500;
     updateText(out.notifMore, "+" + std::to_string(extra) + " more", moreF);
-    const float moreCy = top + float(shown) * (cardHh * 2.f + gap) + 12.f * u;
-    const float moreHh = inkH(out.notifMore) * 0.5f + 5.f * u;
-    const float moreHw = inkW(out.notifMore) * 0.5f + 10.f * u;
-    const float moreCx = right - moreHw;
-    drawRRect(W, H, moreCx, moreCy, moreHw, moreHh, moreHh, pal.surfaceContainerHigh, ac.colShadow,
-              1.f * u, 8.f * u, 0.f, {0, 0, 0, 0}, 0.f, alpha);
-    Xform mxf{moreCx, moreCy, 1.f, 0.f};
-    blitText(pText_, out.notifMore, moreCx - float(out.notifMore.w) * 0.5f,
+    const float moreHh = std::max(12.f * scale, inkH(out.notifMore) * 0.5f + 5.f * u);
+    const float moreHw = inkW(out.notifMore) * 0.5f + 12.f * u;
+    const float moreCy = top + float(shown) * (pillHh * 2.f + gap) + moreHh;
+    drawRRect(W, H, cx, moreCy, moreHw, moreHh, moreHh, ac.colSurfaceContainer, noCol, 0.f, 0.f,
+              0.f, noCol, 0.f, alpha);
+    Xform mxf{cx, moreCy, 1.f, 0.f};
+    blitText(pText_, out.notifMore, cx - float(out.notifMore.w) * 0.5f,
              moreCy - float(out.notifMore.h) * 0.5f, mxf, ac.colOnSurfaceVariant, alpha, W, H);
   }
 }

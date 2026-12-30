@@ -765,8 +765,7 @@ void App::handleInotify() {
       const auto *ev = reinterpret_cast<const inotify_event *>(buf + off);
       if (ev->len > 0 && off + sizeof(inotify_event) + ev->len <= size_t(n)) {
         std::string name(ev->name, strnlen(ev->name, ev->len));
-        if (name == "lock.json" || name == "system.json" || name == "widgets.json" ||
-            name == "wallpaper.json")
+        if (name == "lock.json" || name == "system.json" || name == "wallpaper.json")
           cfgChanged = true;
         if (name == "colors.json")
           palChanged = true;
@@ -1510,34 +1509,20 @@ FrameInfo App::makeFrameInfo() {
   tm lt{};
   localtime_r(&t, &lt);
 
-  int safeDay = std::clamp(lt.tm_mday, 1, 31);
-  int safeMon = std::clamp(lt.tm_mon + 1, 1, 12);
-  char hh[16] = {}, mm[16] = {}, ampm[16] = {}, longDate[96] = {};
-  char weekday[48] = {}, shortDate[48] = {};
-  char dayNum[16] = {}, monthNum[16] = {}, rectDay[16] = {}, borderDate[48] = {};
-  strftime(hh, sizeof hh, cfg_.hour24 ? "%H" : "%I", &lt);
-  strftime(mm, sizeof mm, "%M", &lt);
-  if (!cfg_.hour24)
-    strftime(ampm, sizeof ampm, "%p", &lt);
+  char weekday[48] = {}, shortDate[48] = {}, longDate[96] = {};
   strftime(longDate, sizeof longDate, "%A, %d/%m", &lt);
   strftime(weekday, sizeof weekday, "%a,", &lt);
   strftime(shortDate, sizeof shortDate, "%b %d", &lt);
-  std::snprintf(dayNum, sizeof dayNum, "%d", safeDay);
-  std::snprintf(monthNum, sizeof monthNum, "%02d", safeMon);
-  std::snprintf(rectDay, sizeof rectDay, "%02d", safeDay);
-  strftime(borderDate, sizeof borderDate, "%a %d", &lt);
 
-  fi.clockHourText = hh;
-  fi.clockMinText = mm;
-  fi.clockAmPmText = ampm;
-  fi.clockTimeText = std::string(hh) + ":" + mm + (cfg_.hour24 ? "" : std::string(" ") + ampm);
+  FormattedClock fc =
+      formatLockClock(lt.tm_hour, lt.tm_min, lt.tm_sec, cfg_.hour24, cfg_.secondPrecision);
+  fi.clockHourText = fc.hourText;
+  fi.clockMinText = fc.minText;
+  fi.clockSubText = fc.stackedSubText;
+  fi.clockTimeText = fc.timeText;
   fi.dateLongText = longDate;
   fi.dateWeekdayText = weekday;
   fi.dateShortText = shortDate;
-  fi.dayNumText = dayNum;
-  fi.monthNumText = monthNum;
-  fi.rectDayText = rectDay;
-  fi.borderDateText = borderDate;
   fi.hour = lt.tm_hour;
   fi.minute = lt.tm_min;
   fi.second = lt.tm_sec;
@@ -1552,8 +1537,9 @@ FrameInfo App::makeFrameInfo() {
   fi.fingerprintsConfigured = false;
   fi.passwordEmpty = pw_.empty();
   fi.notifications = notifications_;
-  scene_->setClockTime(lt.tm_hour, lt.tm_min);
-  scene_->setDigitalClockText(fi.clockTimeText, fi.clockHourText, fi.clockMinText);
+  std::string minuteKey = std::to_string(lt.tm_hour) + ":" + std::to_string(lt.tm_min) +
+                          (cfg_.hour24 ? ":24" : ":12");
+  scene_->setDigitalClockText(fi.clockTimeText, fi.clockHourText, fi.clockMinText, minuteKey);
   lastMinute_ = lt.tm_min;
   lastSecond_ = lt.tm_sec;
   return fi;
@@ -1666,11 +1652,20 @@ int App::nextTimeoutMs() {
   if (lastBatteryCheck_ >= 0.0)
     consider(lastBatteryCheck_ + 30.0);
 
-  time_t t = time(nullptr);
-  if (cfg_.secondPrecision)
-    consider(now + 1.02);
-  else
-    consider(now + (60.0 - double(t % 60)) + 0.02);
+  timespec rt{};
+  if (clock_gettime(CLOCK_REALTIME, &rt) == 0) {
+    double frac = double(rt.tv_nsec) * 1e-9;
+    if (cfg_.secondPrecision)
+      consider(now + (1.0 - frac) + 0.02);
+    else
+      consider(now + (60.0 - double(rt.tv_sec % 60) - frac) + 0.02);
+  } else {
+    time_t t = time(nullptr);
+    if (cfg_.secondPrecision)
+      consider(now + 1.02);
+    else
+      consider(now + (60.0 - double(t % 60)) + 0.02);
+  }
 
   if (cfg_.showNotifications)
     consider(std::max(0.0, lastNotifCheck_) + 1.0);
@@ -1684,13 +1679,11 @@ int App::runSelfCheck() {
   bool ok = true;
   bool cfgOk = loadConfigSafe(cfg_);
   bool palOk = loadPaletteSafe(pal_);
-  std::printf("[check] config: %s (style=%s, preset=%s, size=%s, color=%s, blur=%s/%.0f, zoom=%.2f, veil=%.2f, shapeChars=%d)\n",
+  std::printf("[check] config: %s (preset=%s, color=%s, hour24=%d, sec=%d, blur=%s, shapeChars=%d)\n",
               cfgOk ? "ok" : "fallback-defaults",
-              cfg_.clockStyle == ClockStyle::Cookie ? "cookie" : "digital",
-              cfg_.digital.preset.c_str(), cfg_.digital.size.c_str(),
-              cfg_.digital.colorRole.c_str(),
-              cfg_.blurEnable ? "on" : "off", cfg_.blurRadius, cfg_.extraZoom, cfg_.veilOpacity,
-              cfg_.materialShapeChars ? 1 : 0);
+              cfg_.digital.preset.c_str(), cfg_.digital.colorRole.c_str(),
+              cfg_.hour24 ? 1 : 0, cfg_.secondPrecision ? 1 : 0,
+              cfg_.blurEnable ? "on" : "off", cfg_.materialShapeChars ? 1 : 0);
   std::printf("[check] palette: %s\n", palOk ? "loaded" : "default-baseline");
 
   if (!cfg_.wallpaperPath.empty()) {
@@ -1728,8 +1721,8 @@ int App::runSelfCheck() {
       {1920, 1080, 1.25f, "1080p@1.25x"},  {0, 0, 1.0f, "0x0"},
   };
   std::printf("[check] metrics table (logical px at scale=1, device px on HiDPI):\n");
-  std::printf("  %-14s %6s %7s %11s %11s %7s %8s %9s %10s\n", "mode", "u_log", "cookie",
-              "dig_horiz", "dig_stack", "date", "toolbar", "pw_box", "notif_wxh");
+  std::printf("  %-14s %6s %11s %11s %7s %8s %9s %10s\n", "mode", "u_log", "dig_horiz",
+              "dig_stack", "date", "toolbar", "pw_box", "notif_wxh");
   for (const auto &md : modes) {
     LockMetrics lm;
     lm.W = md.w * md.s;
@@ -1750,23 +1743,26 @@ int App::runSelfCheck() {
       }
       float uLog = responsiveUnit(md.w, md.h);
       float uDev = uLog * md.s;
-      float cookiePx = 230.f * uDev;
-      float horizPx = digitalClockPresetById("clean_geometric").basePx * uDev;
-      float stackPx = digitalClockPresetById("stacked_bold").basePx * uDev;
-      float datePx = digitalClockPresetById("stacked_bold").datePx * uDev;
-      float notifW = std::clamp(0.22f * lm.W, 240.f * uDev, 340.f * uDev);
-      float notifH = 60.f * uDev;
-      std::printf("  %-14s %6.3f %7.1f %11.1f %11.1f %7.1f %8.1f %9.1f %5.0fx%-4.0f\n",
-                  md.label, uLog, cookiePx, horizPx, stackPx, datePx, L.mainIsland.h,
-                  L.passwordBox.w, notifW, notifH);
+      float horizPx = digitalClockPresetById("clean_geometric").basePx *
+                      kDigitalClockSizeMultiplier * uDev;
+      float stackPx = digitalClockPresetById("stacked_bold").basePx *
+                      kDigitalClockSizeMultiplier * uDev;
+      float datePx = digitalClockPresetById("stacked_bold").datePx *
+                     kDigitalClockSizeMultiplier * uDev;
+      float notifW = std::min(lm.W - 32.f * uDev,
+                              std::max(260.f * md.s,
+                                       std::clamp(0.22f * lm.W, 280.f * uDev, 380.f * uDev)));
+      float notifH = 2.f * std::max(20.f * md.s, 24.f * uDev);
+      std::printf("  %-14s %6.3f %11.1f %11.1f %7.1f %8.1f %9.1f %5.0fx%-4.0f\n",
+                  md.label, uLog, horizPx, stackPx, datePx, L.mainIsland.h, L.passwordBox.w,
+                  notifW, notifH);
     }
   }
   std::printf("[check] layouts: %s\n", ok ? "ok" : "FAIL");
 
-  // Verify all 7 digital presets × 3 sizes rasterize cleanly with zero clipping.
+  // Verify all 6 curated digital presets (locked to Large) rasterize cleanly across viewports.
   size_t presetCount = 0;
   const ClockPresetSpec *presets = digitalClockPresets(presetCount);
-  const char *sizes[] = {"small", "medium", "large"};
   const struct {
     float w, h;
     const char *label;
@@ -1776,15 +1772,16 @@ int App::runSelfCheck() {
       {1080.f, 1920.f, "9:16"},
       {640.f, 480.f, "640x480"},
   };
+  const char *samples[] = {"09:30", "9:30:45 AM"};
   bool presetsOk = true;
+  const float mul = kDigitalClockSizeMultiplier;
   for (size_t i = 0; i < presetCount; ++i) {
     const ClockPresetSpec &pr = presets[i];
     std::string fam =
         resolveFontFamily(pr.preferredFont, pr.fallbackFont, pr.genericFallback);
-    for (const char *sz : sizes) {
-      float mul = digitalSizeMultiplier(sz);
-      for (const auto &vp : viewports) {
-        float uVp = responsiveUnit(vp.w, vp.h);
+    for (const auto &vp : viewports) {
+      float uVp = responsiveUnit(vp.w, vp.h);
+      for (const char *sample : samples) {
         FontSpec df;
         df.family = fam;
         df.px = std::max(16.f, pr.basePx * mul * uVp);
@@ -1804,7 +1801,7 @@ int App::runSelfCheck() {
           nonEmpty = !bh.empty() && !bm.empty();
           measuredW = float(std::max(bh.inkW, bm.inkW));
         } else {
-          TextBitmap bt = rasterizeText("09:30", df);
+          TextBitmap bt = rasterizeText(sample, df);
           nonEmpty = !bt.empty();
           measuredW = float(bt.inkW);
           if (pr.layout == ClockPresetLayout::EditorialSide) {
@@ -1823,19 +1820,19 @@ int App::runSelfCheck() {
         float maxW = vp.w * 0.86f;
         if (measuredW > maxW && measuredW > 1.f) {
           df.px = std::max(16.0, df.px * double(maxW / measuredW));
-          TextBitmap re = rasterizeText(pr.layout == ClockPresetLayout::Stacked ? "09" : "09:30", df);
+          TextBitmap re = rasterizeText(pr.layout == ClockPresetLayout::Stacked ? "09" : sample, df);
           nonEmpty = nonEmpty && !re.empty();
           measuredW = std::min(measuredW, float(re.inkW));
         }
         if (!nonEmpty || measuredW > vp.w) {
-          std::printf("[check] preset FAIL: %s (%s @ %s, w=%.1f, empty=%d)\n", pr.id, sz, vp.label,
-                      measuredW, nonEmpty ? 0 : 1);
+          std::printf("[check] preset FAIL: %s (%s @ %s, w=%.1f, empty=%d)\n", pr.id, sample,
+                      vp.label, measuredW, nonEmpty ? 0 : 1);
           presetsOk = false;
         }
       }
     }
   }
-  std::printf("[check] presets (%zu x 3 sizes x 4 viewports): %s\n", presetCount,
+  std::printf("[check] presets (%zu x 2 formats x 4 viewports): %s\n", presetCount,
               presetsOk ? "ok" : "FAIL");
   if (!presetsOk)
     ok = false;
@@ -1897,8 +1894,9 @@ int App::run() {
   // Start decoding the wallpaper immediately so it overlaps PAM/Wayland/EGL
   // startup and is ready before the first frame is ever drawn.
   startWallpaperDecode();
-  LLOG("startup: config loaded (style=%s, wallpaper='%s')",
-       cfg_.clockStyle == ClockStyle::Cookie ? "cookie" : "digital", cfg_.wallpaperPath.c_str());
+  LLOG("startup: config loaded (preset=%s, hour24=%d, sec=%d, wallpaper='%s')",
+       cfg_.digital.preset.c_str(), cfg_.hour24 ? 1 : 0, cfg_.secondPrecision ? 1 : 0,
+       cfg_.wallpaperPath.c_str());
 
   // 1. Verify PAM availability BEFORE connecting/locking.
   std::string svc, pamErr;
