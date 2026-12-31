@@ -38,6 +38,7 @@ struct Output {
   App *app = nullptr;
   wl_output *wl = nullptr;
   uint32_t name = 0;
+  std::string connectorName;
   int intScale = 1;
   float scale = 1.f;
   bool hasFracScale = false;
@@ -81,6 +82,7 @@ public:
   void onRepeatInfo(int32_t rate, int32_t delay);
   void onKeyboardLeave();
   void onOutputScale(Output *o, int32_t scale);
+  void onOutputName(Output *o, const char *name);
   void onPreferredScale(Output *o, uint32_t scale120);
   void onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy);
   void onPointerLeave(uint32_t serial);
@@ -99,6 +101,7 @@ private:
   void stopWallpaperThread();
   void harvestWallpaper();
   void waitForWallpaperPreload();
+  void collectWindowGeometries();
   void captureDesktops();
   void wakeAll();
   void requestDraw(Output *o);

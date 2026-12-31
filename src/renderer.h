@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "gl_util.h"
+#include "hypr_windows.h"
 #include "icon_raster.h"
 #include "layout.h"
 #include "notifications.h"
@@ -85,6 +86,9 @@ struct OutputGL {
   std::vector<uint8_t> pendingDesk;
   int pendingDeskW = 0, pendingDeskH = 0;
   BlurChain deskBlur;
+  std::vector<WindowSlice> windows;
+  bool bgPrepared = false;
+  bool enterUsedFallback = false;
 
   // Clock & status textures
   TextTex clockTime, clockHour, clockMin, clockSub, dateLong, dateWeekday, dateShort;
@@ -125,6 +129,8 @@ public:
   // Supplies a captured live-desktop frame for an output. The GL texture and
   // blur pyramid are uploaded lazily while that output's context is current.
   void setDesktopCapture(OutputGL &out, std::vector<uint8_t> &&rgba, int w, int h);
+  // Supplies Hyprland window slices for the scatter enter/exit transition on an output.
+  void setOutputWindows(OutputGL &out, std::vector<WindowSlice> &&windows);
   // Uploads the pending wallpaper texture and builds the blur pyramid for this
   // output. Call before starting the enter timer/first frame so no fallback flashes.
   void prepareBackground(OutputGL &out, int W, int H, float scale, bool blurEnable);
@@ -147,6 +153,7 @@ private:
   void updateSymbol(TextTex &t, const std::string &ligature, double px, bool filled);
   void updateIcon(IconTex &t, const std::string &spec, int px);
 
+  void drawWindowSlices(OutputGL &out, const FrameInfo &fi, int W, int H, float scale);
   void drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
                         int H, float scale, float u, const Box &box, float alpha, float subGap,
                         float dateGap);
@@ -165,7 +172,7 @@ private:
   bool ready_ = false;
 
   GLuint pCopy_ = 0, pDown_ = 0, pUp_ = 0, pComp_ = 0, pText_ = 0, pRRect_ = 0, pShapes_ = 0,
-         pIcon_ = 0;
+         pIcon_ = 0, pWinSlice_ = 0;
   GLuint vao_ = 0;
 
   GLuint wallTex_ = 0;

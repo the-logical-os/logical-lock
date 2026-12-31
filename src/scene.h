@@ -88,7 +88,7 @@ public:
   static constexpr float kPasswordBoxInnerW = 180.f;
   static constexpr float kShakeDistance = 39.f;        // 30px baseline scaled to larger dots
   static constexpr float kEnterDurationSec = 0.450f;      // total 450ms (420-480ms)
-  static constexpr float kBlurRampDurationSec = 0.240f;   // Stage 1: blur & veil 0..240ms
+  static constexpr float kBlurRampDurationSec = 0.280f;   // Stage 1: blur & veil 0..280ms
   static constexpr float kClockEnterDelaySec = 0.120f;    // Stage 2: clock starts at 120ms
   static constexpr float kClockEnterDurationSec = 0.300f; // scale settles by 420ms
   static constexpr float kClockFadeDurationSec = 0.240f;  // opacity 0->1 over 120..360ms
@@ -160,6 +160,7 @@ public:
   float scrimAlpha() const;
   float zoom() const;
   float enterProgress() const;
+  float enterElapsedSec() const { return enterElapsed_; }
   float exitProgress() const;
   float wallpaperMix() const; // 0 = captured live desktop, 1 = wallpaper
   float wallpaperAlpha() const { return 1.f; }

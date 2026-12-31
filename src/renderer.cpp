@@ -195,6 +195,46 @@ void main() {
 }
 )";
 
+// Single-pass rounded-rect window slice sampler for the scatter enter/exit transition.
+const char *kWindowSliceFS = R"(#version 300 es
+precision highp float;
+uniform sampler2D uDesk;
+uniform vec4 uUvRect;      // u0, v0, u1, v1 in monitor-normalized [0, 1]
+uniform vec2 uDeskCover;
+uniform vec2 uDeskSize;
+uniform vec2 uHalfSize;    // quad half-size in device px
+uniform float uRadius;     // corner radius in device px (0 = sharp)
+uniform float uAlpha;
+in vec2 vUv;
+in vec2 vLocal;
+out vec4 o;
+float sdRoundBox(vec2 p, vec2 b, float r) {
+  float rr = clamp(r, 0.0, min(b.x, b.y));
+  vec2 q = abs(p) - b + rr;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr;
+}
+void main() {
+  float cov = 1.0;
+  if (uRadius > 0.01) {
+    float d = sdRoundBox(vLocal - uHalfSize, uHalfSize, uRadius);
+    float aa = max(fwidth(d), 1e-4);
+    cov = clamp(0.5 - d / aa, 0.0, 1.0);
+  }
+  float a = cov * clamp(uAlpha, 0.0, 1.0);
+  if (a <= 0.001)
+    discard;
+  vec2 normMin = (uUvRect.xy - 0.5) * uDeskCover + 0.5;
+  vec2 normMax = (uUvRect.zw - 0.5) * uDeskCover + 0.5;
+  vec2 mid = 0.5 * (normMin + normMax);
+  vec2 halfTexel = 0.5 / max(uDeskSize, vec2(1.0));
+  vec2 lo = min(normMin + halfTexel, mid);
+  vec2 hi = max(normMax - halfTexel, mid);
+  vec2 uv = clamp(mix(normMin, normMax, vUv), lo, hi);
+  vec3 rgb = texture(uDesk, uv).rgb;
+  o = vec4(rgb * a, a);
+}
+)";
+
 // Rounded rectangle with StyledRectangularShadow + optional border + clipped RippleButton wave.
 const char *kRRectFS = R"(#version 300 es
 precision highp float;
@@ -466,6 +506,10 @@ void OutputGL::destroy() {
   pendingDesk.clear();
   pendingDesk.shrink_to_fit();
   pendingDeskW = pendingDeskH = 0;
+  windows.clear();
+  windows.shrink_to_fit();
+  bgPrepared = false;
+  enterUsedFallback = false;
 
   for (TextTex *t :
        {&clockTime, &clockHour, &clockMin, &clockSub, &dateLong, &dateWeekday, &dateShort,
@@ -487,7 +531,7 @@ Renderer::~Renderer() { shutdown(); }
 
 void Renderer::destroyGLObjects() {
   GLuint *progs[] = {&pCopy_, &pDown_, &pUp_, &pComp_, &pText_,
-                     &pRRect_, &pShapes_, &pIcon_};
+                     &pRRect_, &pShapes_, &pIcon_, &pWinSlice_};
   for (GLuint *p : progs) {
     if (*p) {
       glDeleteProgram(*p);
@@ -678,6 +722,7 @@ bool Renderer::ensureReady(std::string &err) {
       {&pText_, kTextFS, "text"},       {&pRRect_, kRRectFS, "rrect"},
       {&pShapes_, kShapesFS, "shapes"},
       {&pIcon_, kIconFS, "icon"},
+      {&pWinSlice_, kWindowSliceFS, "winslice"},
   };
   for (auto &p : progs) {
     std::string e;
@@ -747,6 +792,11 @@ void Renderer::prepareBackground(OutputGL &out, int W, int H, float scale, bool 
   if (!out.pendingDesk.empty())
     uploadDesktop(out);
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
+  const bool hasDesk = out.deskTex != 0 && out.deskW > 0 && out.deskH > 0;
+  if (!out.bgPrepared) {
+    out.bgPrepared = true;
+    out.enterUsedFallback = !(hasWall && hasDesk && !out.windows.empty());
+  }
   if (hasWall && blurEnable) {
     const bool stale = out.wallBlur.levels == 0 || out.wallBlur.outW != W ||
                        out.wallBlur.outH != H || out.wallBlur.generation != wallGen_ ||
@@ -757,8 +807,9 @@ void Renderer::prepareBackground(OutputGL &out, int W, int H, float scale, bool 
   } else if (out.wallBlur.levels > 0) {
     out.wallBlur.destroy();
   }
-  const bool hasDesk = out.deskTex != 0 && out.deskW > 0 && out.deskH > 0;
-  if (hasDesk && blurEnable) {
+  const bool needDeskBlur =
+      hasDesk && blurEnable && (!hasWall || out.windows.empty() || out.enterUsedFallback);
+  if (needDeskBlur) {
     const bool stale = out.deskBlur.levels == 0 || out.deskBlur.outW != W ||
                        out.deskBlur.outH != H || out.deskBlur.generation != out.deskGen ||
                        std::fabs(out.deskBlur.radius - 100.f) > 0.5f;
@@ -786,6 +837,12 @@ void Renderer::setDesktopCapture(OutputGL &out, std::vector<uint8_t> &&rgba, int
   out.pendingDeskW = w;
   out.pendingDeskH = h;
   ++out.deskGen;
+}
+
+void Renderer::setOutputWindows(OutputGL &out, std::vector<WindowSlice> &&windows) {
+  out.windows = std::move(windows);
+  out.bgPrepared = false;
+  out.enterUsedFallback = false;
 }
 
 void Renderer::uploadDesktop(OutputGL &out) {
@@ -1039,6 +1096,9 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   prepareBackground(out, W, H, scale, cfg.blurEnable);
   const bool hasWall = wallTex_ != 0 && wallW_ > 0 && wallH_ > 0;
   const bool hasDesk = out.deskTex != 0 && out.deskW > 0 && out.deskH > 0;
+  const bool canScatter = hasWall && hasDesk && !out.windows.empty();
+  const bool useScatter =
+      canScatter && (!out.enterUsedFallback || (!S.entering() && S.enterProgress() >= 0.999f));
 
   glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
   glViewport(0, 0, W, H);
@@ -1046,11 +1106,11 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
 
   // ---- background composite (progressive Dual-Kawase blur + desktop/wall crossfade + veil) ----
   const bool hasWallBlur = hasWall && cfg.blurEnable && out.wallBlur.levels > 0;
-  const bool hasDeskBlur = hasDesk && cfg.blurEnable && out.deskBlur.levels > 0;
+  const bool hasDeskBlur = !useScatter && hasDesk && cfg.blurEnable && out.deskBlur.levels > 0;
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, hasWall ? wallTex_ : 0);
   glActiveTexture(GL_TEXTURE1);
-  glBindTexture(GL_TEXTURE_2D, hasDesk ? out.deskTex : 0);
+  glBindTexture(GL_TEXTURE_2D, (!useScatter && hasDesk) ? out.deskTex : 0);
   for (int i = 0; i < BlurChain::kMaxLevels; ++i) {
     glActiveTexture(GL_TEXTURE2 + i);
     GLuint tex = hasWallBlur && i < out.wallBlur.levels ? out.wallBlur.lvl[i].tex : 0;
@@ -1087,8 +1147,8 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   setU1(pComp_, "uNumLevels", hasWallBlur ? float(out.wallBlur.levels) : 0.f);
   setU1(pComp_, "uDeskLevels", hasDeskBlur ? float(out.deskBlur.levels) : 0.f);
   setU1(pComp_, "uHasWall", hasWall ? 1.f : 0.f);
-  setU1(pComp_, "uHasDesk", hasDesk ? 1.f : 0.f);
-  setU1(pComp_, "uWallMix", S.wallpaperMix());
+  setU1(pComp_, "uHasDesk", (!useScatter && hasDesk) ? 1.f : 0.f);
+  setU1(pComp_, "uWallMix", useScatter ? 1.f : S.wallpaperMix());
   setU4(pComp_, "uVeil", ac.colLayer0Base.r, ac.colLayer0Base.g, ac.colLayer0Base.b, S.scrimAlpha());
   glUniform3f(glGetUniformLocation(pComp_, "uBase"), pal.background.r, pal.background.g,
               pal.background.b);
@@ -1101,6 +1161,9 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
 
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // premultiplied
+
+  if (useScatter)
+    drawWindowSlices(out, fi, W, H, scale);
 
   const float u = responsiveUnit(float(W) / scale, float(H) / scale) * scale;
 
@@ -1347,6 +1410,39 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   drawToolbars(out, fi, ac, W, H, scale, u, L);
 
   glDisable(GL_BLEND);
+}
+
+void Renderer::drawWindowSlices(OutputGL &out, const FrameInfo &fi, int W, int H, float scale) {
+  if (!pWinSlice_ || !out.deskTex || out.deskW <= 0 || out.deskH <= 0 || out.windows.empty())
+    return;
+  const Scene &S = *fi.scene;
+  const bool exiting = S.unlocking();
+  const float enterElapsed = S.enterElapsedSec();
+  if (!exiting && enterElapsed >= kScatterFadeDurationSec)
+    return;
+  const float exitProg = S.exitProgress();
+
+  float dcx = 1.f, dcy = 1.f;
+  coverFor(out.deskW, out.deskH, W, H, dcx, dcy);
+
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, out.deskTex);
+  glUseProgram(pWinSlice_);
+  setU1i(pWinSlice_, "uDesk", 0);
+  setU2(pWinSlice_, "uDeskCover", dcx, dcy);
+  setU2(pWinSlice_, "uDeskSize", float(out.deskW), float(out.deskH));
+
+  for (const WindowSlice &ws : out.windows) {
+    const ScatterTransform st =
+        evalWindowScatter(ws, enterElapsed, exiting, exitProg, float(W), float(H), scale);
+    if (st.alpha <= 0.002f || st.w <= 0.5f || st.h <= 0.5f)
+      continue;
+    setU4(pWinSlice_, "uUvRect", ws.u0, ws.v0, ws.u1, ws.v1);
+    setU2(pWinSlice_, "uHalfSize", st.w * 0.5f, st.h * 0.5f);
+    setU1(pWinSlice_, "uRadius", st.cornerRadiusPx);
+    setU1(pWinSlice_, "uAlpha", st.alpha);
+    drawQuad(pWinSlice_, st.x, st.y, st.w, st.h, W, H, false);
+  }
 }
 
 void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,

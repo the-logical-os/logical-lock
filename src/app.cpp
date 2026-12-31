@@ -1,5 +1,6 @@
 #include "app.h"
 #include "clock_presets.h"
+#include "hypr_windows.h"
 #include "power_actions.h"
 #include "screencopy.h"
 #include "xkb_layout.h"
@@ -87,7 +88,10 @@ void outScale(void *d, wl_output *, int32_t s) {
   auto *o = static_cast<Output *>(d);
   o->app->onOutputScale(o, s);
 }
-void outName(void *, wl_output *, const char *) {}
+void outName(void *d, wl_output *, const char *name) {
+  auto *o = static_cast<Output *>(d);
+  o->app->onOutputName(o, name);
+}
 void outDesc(void *, wl_output *, const char *) {}
 const wl_output_listener outL{outGeometry, outMode, outDone, outScale, outName, outDesc};
 
@@ -497,6 +501,11 @@ void App::onOutputScale(Output *o, int32_t scale) {
   }
 }
 
+void App::onOutputName(Output *o, const char *name) {
+  if (o && name)
+    o->connectorName = name;
+}
+
 void App::onPreferredScale(Output *o, uint32_t scale120) {
   if (!o || scale120 == 0)
     return;
@@ -697,6 +706,39 @@ void App::waitForWallpaperPreload() {
     return;
   }
   harvestWallpaper();
+}
+
+void App::collectWindowGeometries() {
+  auto byMonitor = collectHyprlandWindows(kHyprIpcTimeoutMs);
+  if (byMonitor.empty()) {
+    for (auto &o : outputs_) {
+      if (o)
+        renderer_.setOutputWindows(o->gl, {});
+    }
+    LLOG("hypr-ipc: no window geometries collected (using desktop crossfade fallback)");
+    return;
+  }
+  size_t matchedOutputs = 0;
+  size_t totalWindows = 0;
+  for (auto &o : outputs_) {
+    if (!o)
+      continue;
+    auto it = !o->connectorName.empty() ? byMonitor.find(o->connectorName) : byMonitor.end();
+    if (it == byMonitor.end() && outputs_.size() == 1 && byMonitor.size() == 1 &&
+        o->connectorName.empty()) {
+      it = byMonitor.begin();
+    }
+    if (it != byMonitor.end() && !it->second.empty()) {
+      totalWindows += it->second.size();
+      ++matchedOutputs;
+      std::vector<WindowSlice> copy = it->second;
+      renderer_.setOutputWindows(o->gl, std::move(copy));
+    } else {
+      renderer_.setOutputWindows(o->gl, {});
+    }
+  }
+  LLOG("hypr-ipc: collected %zu window(s) across %zu/%zu output(s)", totalWindows,
+       matchedOutputs, outputs_.size());
 }
 
 void App::captureDesktops() {
@@ -1640,6 +1682,18 @@ int App::runSelfCheck() {
   std::printf("[check] symbols: %s\n",
               symFont ? "Material Symbols Rounded font found" : "Cairo vector fallbacks active");
 
+  const std::string hyprSock = resolveHyprlandSocketPath();
+  if (hyprSock.empty()) {
+    std::printf("[check] hypr-ipc: unavailable (using desktop crossfade fallback)\n");
+  } else {
+    auto wins = collectHyprlandWindows(kHyprIpcTimeoutMs);
+    size_t total = 0;
+    for (const auto &kv : wins)
+      total += kv.second.size();
+    std::printf("[check] hypr-ipc: ok (socket=%s, monitors=%zu, windows=%zu)\n",
+                hyprSock.c_str(), wins.size(), total);
+  }
+
   std::string svc, pamErr;
   if (pam_.checkAvailable(svc, pamErr)) {
     std::printf("[check] pam: ok (service=%s, user=%s)\n", svc.c_str(), pam_.user().c_str());
@@ -1759,8 +1813,9 @@ int App::run() {
   // Ensure wallpaper pixels are decoded before locking/frame 0 so the dark
   // fallback gradient never flashes while waiting for image loading.
   waitForWallpaperPreload();
-  // Grab one live-desktop frame per output right before activating the lock so
-  // the enter/exit transitions can blend from what the user actually saw.
+  // Collect visible Hyprland window geometry and grab one live-desktop frame per
+  // output right before activating the lock for the enter/exit transitions.
+  collectWindowGeometries();
   captureDesktops();
 
   // 5. All critical checks succeeded — acquire session lock now.
