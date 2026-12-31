@@ -346,6 +346,13 @@ void Scene::submit(double now) {
   verifying_ = true;
 }
 
+void Scene::cancelVerifying(double now) {
+  verifying_ = false;
+  targetAction_ = TargetAction::Unlock;
+  syncToggleTweens();
+  touch(now);
+}
+
 void Scene::authResult(bool ok, double now) {
   verifying_ = false;
   overflow_ = 0;

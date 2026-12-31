@@ -2046,10 +2046,13 @@ int App::run() {
       bool ok = false;
       if (pam_.poll(ok)) {
         LLOG("authentication %s", ok ? "succeeded" : "failed");
-        if (!ok && cancelPendingAuth_) {
+        if (cancelPendingAuth_) {
           cancelPendingAuth_ = false;
+          pendingAction_ = TargetAction::Unlock;
+          wipePassword();
+          scene_->cancelVerifying(nowSeconds());
+          wakeAll();
         } else {
-          cancelPendingAuth_ = false;
           scene_->wake(nowSeconds());
           scene_->authResult(ok, nowSeconds());
           if (ok) {
@@ -2057,6 +2060,7 @@ int App::run() {
             wipePassword();
           } else {
             pendingAction_ = TargetAction::Unlock;
+            wipePassword();
           }
           wakeAll();
         }

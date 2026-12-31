@@ -179,6 +179,7 @@ add_executable(logical-lock
     src/app.cpp
     src/main.cpp)
 target_include_directories(logical-lock PRIVATE src "${GEN_DIR}")
+target_compile_definitions(logical-lock PRIVATE LOGICAL_LOCK_VERSION="${PROJECT_VERSION}")
 target_compile_options(logical-lock PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${WARN}>)
 if(HAS_FRACTIONAL_SCALE)
     target_compile_definitions(logical-lock PRIVATE HAVE_FRACTIONAL_SCALE=1)

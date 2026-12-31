@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
 #include <string>
 #include <unistd.h>
 
@@ -834,6 +835,39 @@ static void testPasswordBuffer() {
   CHECK(pw.empty() && pw.size() == 0);
   for (size_t i = 0; i <= PasswordBuffer::kMaxBytes; ++i)
     CHECK(raw[i] == '\0');
+
+  // Escape while PAM is verifying must release verifying_ so typing resumes cleanly.
+  {
+    LockConfig cfg;
+    Scene cv(cfg);
+    double tc = 50.0;
+    cv.start(tc);
+    cv.typed(tc);
+    cv.submit(tc);
+    CHECK(cv.verifying());
+    cv.cancelVerifying(tc);
+    CHECK(!cv.verifying() && cv.targetAction() == TargetAction::Unlock);
+    cv.typed(tc);
+    CHECK(cv.liveCount() == 2);
+  }
+
+  // popUtf8 zeroes popped bytes; destructor wipes all PasswordBuffer storage.
+  {
+    PasswordBuffer p2;
+    CHECK(p2.appendUtf8("secret", 6));
+    CHECK(p2.popUtf8() && p2.size() == 5);
+    CHECK(p2.data()[5] == '\0' && p2.data()[6] == '\0');
+    alignas(PasswordBuffer) unsigned char storage[sizeof(PasswordBuffer)] = {};
+    unsigned char *volatile base = storage;
+    PasswordBuffer *placed = new (storage) PasswordBuffer();
+    CHECK(placed->appendUtf8("hunter2", 7));
+    placed->~PasswordBuffer();
+    bool anyNonZero = false;
+    for (size_t i = 0; i <= PasswordBuffer::kMaxBytes; ++i)
+      if (base[i] != 0)
+        anyNonZero = true;
+    CHECK(!anyNonZero);
+  }
 
   std::string big(PasswordBuffer::kMaxBytes, 'A');
   CHECK(pw.appendUtf8(big.c_str(), big.size()));
