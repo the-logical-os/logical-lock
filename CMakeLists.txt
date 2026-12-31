@@ -90,6 +90,33 @@ add_custom_command(
     DEPENDS "${SCREENCOPY_XML}"
     COMMENT "Generating wlr-screencopy-unstable-v1 bindings")
 
+set(XDG_SHELL_XML "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+if(NOT EXISTS "${XDG_SHELL_XML}")
+    message(FATAL_ERROR "xdg-shell.xml not found (required by wlr-layer-shell-unstable-v1)")
+endif()
+add_custom_command(
+    OUTPUT "${GEN_DIR}/xdg-shell-client-protocol.h"
+           "${GEN_DIR}/xdg-shell-protocol.c"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${XDG_SHELL_XML}" "${GEN_DIR}/xdg-shell-client-protocol.h"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${GEN_DIR}/xdg-shell-protocol.c"
+    DEPENDS "${XDG_SHELL_XML}"
+    COMMENT "Generating xdg-shell bindings")
+
+set(LAYER_SHELL_XML "${LOGICAL_TOOLKIT_PROTOCOLS_DIR}/wlr-layer-shell-unstable-v1.xml")
+if(NOT EXISTS "${LAYER_SHELL_XML}")
+    set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
+endif()
+if(NOT EXISTS "${LAYER_SHELL_XML}")
+    message(FATAL_ERROR "wlr-layer-shell-unstable-v1.xml missing")
+endif()
+add_custom_command(
+    OUTPUT "${GEN_DIR}/wlr-layer-shell-unstable-v1-client-protocol.h"
+           "${GEN_DIR}/wlr-layer-shell-unstable-v1-protocol.c"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${LAYER_SHELL_XML}" "${GEN_DIR}/wlr-layer-shell-unstable-v1-client-protocol.h"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${LAYER_SHELL_XML}" "${GEN_DIR}/wlr-layer-shell-unstable-v1-protocol.c"
+    DEPENDS "${LAYER_SHELL_XML}"
+    COMMENT "Generating wlr-layer-shell-unstable-v1 bindings")
+
 set(OPTIONAL_PROTO_SOURCES "")
 set(HAS_FRACTIONAL_SCALE OFF)
 set(VIEWPORTER_XML "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml")
@@ -169,6 +196,10 @@ add_executable(logical-lock
     "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
     "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
     "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
+    "${GEN_DIR}/xdg-shell-protocol.c"
+    "${GEN_DIR}/xdg-shell-client-protocol.h"
+    "${GEN_DIR}/wlr-layer-shell-unstable-v1-protocol.c"
+    "${GEN_DIR}/wlr-layer-shell-unstable-v1-client-protocol.h"
     ${OPTIONAL_PROTO_SOURCES}
     src/gl_util.cpp
     src/text_raster.cpp
