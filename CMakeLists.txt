@@ -25,6 +25,7 @@ pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
 pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
 pkg_check_modules(LIBRSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
+pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 
 if(LOGICAL_LOCK_DEV_STUB_PAM)
     message(WARNING "logical-lock: INSECURE development build, PAM is replaced by a stub password")
@@ -143,6 +144,7 @@ add_executable(logical-lock
     src/text_raster.cpp
     src/icon_raster.cpp
     src/renderer.cpp
+    src/panel_handoff.cpp
     src/pam_auth.cpp
     src/app.cpp
     src/main.cpp)
@@ -157,6 +159,7 @@ target_link_libraries(logical-lock PRIVATE
     PkgConfig::EGL PkgConfig::GLES
     PkgConfig::XKBCOMMON PkgConfig::CAIRO PkgConfig::PANGOCAIRO PkgConfig::GDK_PIXBUF
     PkgConfig::LIBRSVG
+    PkgConfig::LIBSYSTEMD
     Threads::Threads)
 if(LOGICAL_LOCK_DEV_STUB_PAM)
     target_compile_definitions(logical-lock PRIVATE LOGICAL_LOCK_DEV_STUB_PAM=1)

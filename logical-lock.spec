@@ -25,6 +25,7 @@ BuildRequires:  pkgconfig(cairo)
 BuildRequires:  pkgconfig(pangocairo)
 BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
 BuildRequires:  pkgconfig(librsvg-2.0)
+BuildRequires:  pkgconfig(libsystemd)
 BuildRequires:  logical-settings-devel
 
 Requires:       pam

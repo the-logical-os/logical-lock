@@ -413,6 +413,7 @@ App::~App() {
     destroyOutput(o.get());
   outputs_.clear();
   renderer_.shutdown();
+  panelHandoff_.restore();
 
   if (lock_) {
     ext_session_lock_v1_destroy(lock_);
@@ -1625,6 +1626,7 @@ void App::doUnlock() {
   lock_ = nullptr;
   if (dpy_)
     wl_display_roundtrip(dpy_);
+  panelHandoff_.restore();
   running_ = false;
   if (pendingAction_ == TargetAction::Poweroff)
     spawnDetachedPower("poweroff");
@@ -1964,6 +1966,21 @@ int App::run() {
   refreshBattery(true);
   refreshNotifications();
   refreshXkbState();
+  // Notify logical-bar / logical-dock to slide out before grabbing desktop
+  // and committing ext_session_lock_v1. Overlaps wallpaper decoding.
+  panelHandoff_.hideAndWait(dpy_, wallFd_, [&]() {
+    if (wallFd_ >= 0) {
+      uint64_t n = 0;
+      if (read(wallFd_, &n, sizeof n) < 0) {
+      }
+    }
+    stopWallpaperThread();
+    if (wallW_ > 0 && wallH_ > 0)
+      renderer_.setWallpaper(std::move(wallPixels_), wallW_, wallH_);
+    else
+      renderer_.setWallpaper({}, 0, 0);
+    wallW_ = wallH_ = 0;
+  });
   // Ensure wallpaper pixels are decoded before locking/frame 0 so the dark
   // fallback gradient never flashes while waiting for image loading.
   waitForWallpaperPreload();
