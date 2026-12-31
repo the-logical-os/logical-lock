@@ -13,6 +13,7 @@
 
 #include "clock_presets.h"
 #include "config.h"
+#include "cursor_manager.h"
 #include "json.h"
 #include "layout.h"
 #include "notifications.h"
@@ -923,8 +924,25 @@ static void testShapesAndXkb() {
   CHECK(loadAndResolveXkbCode("", map) == "en");
 }
 
+static void testCursorEnv() {
+  CursorEnvConfig c1 = resolveCursorEnv("Bibata-Modern-Ice", "FallbackTheme", "32", "48");
+  CHECK(c1.theme == "Bibata-Modern-Ice" && c1.size == 32);
+
+  CursorEnvConfig c2 = resolveCursorEnv("  ", "  Adwaita  ", "0", "36");
+  CHECK(c2.theme == "Adwaita" && c2.size == 36);
+
+  CursorEnvConfig c3 = resolveCursorEnv(nullptr, nullptr, "-10", "notanumber");
+  CHECK(c3.theme.empty() && c3.size == 24);
+
+  CursorEnvConfig c4 = resolveCursorEnv("T", nullptr, "999", nullptr);
+  CHECK(c4.size == 128);
+  CursorEnvConfig c5 = resolveCursorEnv("T", nullptr, "4", nullptr);
+  CHECK(c5.size == 12);
+}
+
 int main() {
   testJsonAndConfig();
+  testCursorEnv();
   testMotionAndScene();
   testResponsiveLayouts();
   testPasswordBuffer();

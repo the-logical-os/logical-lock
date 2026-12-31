@@ -120,6 +120,35 @@ else()
     message(STATUS "fractional-scale-v1 + viewporter: unavailable, using integer wl_output scale")
 endif()
 
+set(HAS_CURSOR_SHAPE OFF)
+set(CURSOR_SHAPE_XML "${WAYLAND_PROTOCOLS_DIR}/staging/cursor-shape/cursor-shape-v1.xml")
+set(TABLET_XML "${WAYLAND_PROTOCOLS_DIR}/unstable/tablet/tablet-unstable-v2.xml")
+if(EXISTS "${CURSOR_SHAPE_XML}" AND EXISTS "${TABLET_XML}")
+    add_custom_command(
+        OUTPUT "${GEN_DIR}/cursor-shape-v1-client-protocol.h"
+               "${GEN_DIR}/cursor-shape-v1-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${CURSOR_SHAPE_XML}" "${GEN_DIR}/cursor-shape-v1-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${CURSOR_SHAPE_XML}" "${GEN_DIR}/cursor-shape-v1-protocol.c"
+        DEPENDS "${CURSOR_SHAPE_XML}"
+        COMMENT "Generating cursor-shape-v1 bindings")
+    add_custom_command(
+        OUTPUT "${GEN_DIR}/tablet-unstable-v2-client-protocol.h"
+               "${GEN_DIR}/tablet-unstable-v2-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${TABLET_XML}" "${GEN_DIR}/tablet-unstable-v2-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${TABLET_XML}" "${GEN_DIR}/tablet-unstable-v2-protocol.c"
+        DEPENDS "${TABLET_XML}"
+        COMMENT "Generating tablet-unstable-v2 bindings")
+    list(APPEND OPTIONAL_PROTO_SOURCES
+        "${GEN_DIR}/cursor-shape-v1-protocol.c"
+        "${GEN_DIR}/cursor-shape-v1-client-protocol.h"
+        "${GEN_DIR}/tablet-unstable-v2-protocol.c"
+        "${GEN_DIR}/tablet-unstable-v2-client-protocol.h")
+    set(HAS_CURSOR_SHAPE ON)
+    message(STATUS "cursor-shape-v1 + tablet-unstable-v2: enabled")
+else()
+    message(STATUS "cursor-shape-v1: unavailable, using env-aware wl_cursor fallback")
+endif()
+
 set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
 # Pure logic (no Wayland / GL): config, palette, springs, scene state machine, shapes.
@@ -144,6 +173,7 @@ add_executable(logical-lock
     src/text_raster.cpp
     src/icon_raster.cpp
     src/renderer.cpp
+    src/cursor_manager.cpp
     src/panel_handoff.cpp
     src/pam_auth.cpp
     src/app.cpp
@@ -152,6 +182,9 @@ target_include_directories(logical-lock PRIVATE src "${GEN_DIR}")
 target_compile_options(logical-lock PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${WARN}>)
 if(HAS_FRACTIONAL_SCALE)
     target_compile_definitions(logical-lock PRIVATE HAVE_FRACTIONAL_SCALE=1)
+endif()
+if(HAS_CURSOR_SHAPE)
+    target_compile_definitions(logical-lock PRIVATE HAVE_CURSOR_SHAPE=1)
 endif()
 target_link_libraries(logical-lock PRIVATE
     logical_lock_core

@@ -32,6 +32,9 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #endif
+#ifdef HAVE_CURSOR_SHAPE
+#include "cursor-shape-v1-client-protocol.h"
+#endif
 
 namespace fs = std::filesystem;
 
@@ -419,6 +422,7 @@ App::~App() {
     ext_session_lock_v1_destroy(lock_);
     lock_ = nullptr;
   }
+  cursor_.shutdown();
   if (kbd_) {
     wl_keyboard_release(kbd_);
     kbd_ = nullptr;
@@ -426,14 +430,6 @@ App::~App() {
   if (ptr_) {
     wl_pointer_release(ptr_);
     ptr_ = nullptr;
-  }
-  if (cursorSurface_) {
-    wl_surface_destroy(cursorSurface_);
-    cursorSurface_ = nullptr;
-  }
-  if (cursorTheme_) {
-    wl_cursor_theme_destroy(cursorTheme_);
-    cursorTheme_ = nullptr;
   }
 #ifdef HAVE_FRACTIONAL_SCALE
   if (fracScaleMgr_) {
@@ -541,6 +537,13 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
     fracScaleMgr_ = static_cast<wp_fractional_scale_manager_v1 *>(
         wl_registry_bind(r, name, &wp_fractional_scale_manager_v1_interface, 1));
 #endif
+#ifdef HAVE_CURSOR_SHAPE
+  } else if (i == wp_cursor_shape_manager_v1_interface.name && !cursor_.hasShapeManager()) {
+    auto *mgr = static_cast<wp_cursor_shape_manager_v1 *>(
+        wl_registry_bind(r, name, &wp_cursor_shape_manager_v1_interface, 1));
+    if (mgr)
+      cursor_.setShapeManager(mgr, name);
+#endif
   } else if (i == wl_output_interface.name) {
     auto o = std::make_unique<Output>();
     o->app = this;
@@ -557,6 +560,7 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
 }
 
 void App::onGlobalRemove(uint32_t name) {
+  cursor_.clearShapeManagerIfName(name);
   for (auto it = outputs_.begin(); it != outputs_.end(); ++it) {
     if ((*it)->name == name) {
       if (pointerOutput_ == it->get())
@@ -1022,35 +1026,18 @@ void App::onSeatCaps(wl_seat *seat, uint32_t caps) {
   if ((caps & WL_SEAT_CAPABILITY_POINTER) && !ptr_) {
     ptr_ = wl_seat_get_pointer(seat);
     wl_pointer_add_listener(ptr_, &ptrL, this);
+    cursor_.setDisplayObjects(compositor_, shm_);
+    cursor_.attachPointer(ptr_);
   } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && ptr_) {
     onPointerLeave(0);
+    cursor_.detachPointer();
     wl_pointer_release(ptr_);
     ptr_ = nullptr;
   }
 }
 
-void App::applyCursor(wl_cursor *cur) {
-  if (!ptr_ || !cursorSurface_ || !pointerSerial_ || !cur || cur->image_count < 1)
-    return;
-  wl_cursor_image *img = cur->images[0];
-  if (!img)
-    return;
-  wl_buffer *buf = wl_cursor_image_get_buffer(img);
-  if (!buf)
-    return;
-  wl_surface_attach(cursorSurface_, buf, 0, 0);
-  wl_surface_damage_buffer(cursorSurface_, 0, 0, int32_t(img->width), int32_t(img->height));
-  wl_surface_commit(cursorSurface_);
-  wl_pointer_set_cursor(ptr_, pointerSerial_, cursorSurface_, int32_t(img->hotspot_x),
-                        int32_t(img->hotspot_y));
-  cursorVisible_ = true;
-}
-
 void App::hideCursor() {
-  if (!ptr_ || !pointerSerial_)
-    return;
-  wl_pointer_set_cursor(ptr_, pointerSerial_, nullptr, 0, 0);
-  cursorVisible_ = false;
+  cursor_.hide(pointerEnterSerial_);
   cursorHideAt_ = -1.0;
 }
 
@@ -1059,17 +1046,18 @@ void App::updatePointer(DockHit hit, bool fromMotion) {
   for (int i = 0; i < int(DockButton::Count); ++i)
     scene_->setHover(DockButton(i), DockButton(i) == db);
 
+  const float outScale = pointerOutput_ ? pointerOutput_->scale : 1.f;
   // Stay hidden on lock until the pointer genuinely moves.
   if (!fromMotion && !pointerMoved_) {
     hideCursor();
   } else if (hit == DockHit::Password) {
-    applyCursor(cursorText_ ? cursorText_ : cursorDefault_);
+    cursor_.apply(pointerEnterSerial_, CursorRole::Text, outScale);
     cursorHideAt_ = -1.0;
   } else if (hit != DockHit::None) {
-    applyCursor(cursorPointer_ ? cursorPointer_ : cursorDefault_);
+    cursor_.apply(pointerEnterSerial_, CursorRole::Pointer, outScale);
     cursorHideAt_ = -1.0;
   } else if (fromMotion) {
-    applyCursor(cursorDefault_);
+    cursor_.apply(pointerEnterSerial_, CursorRole::Default, outScale);
     cursorHideAt_ = nowSeconds() + 2.0;
   } else {
     hideCursor();
@@ -1082,7 +1070,7 @@ void App::updatePointer(DockHit hit, bool fromMotion) {
 }
 
 void App::onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy) {
-  pointerSerial_ = serial;
+  pointerEnterSerial_ = serial;
   pointerOutput_ = nullptr;
   for (auto &o : outputs_) {
     if (o->surface == surf) {
@@ -1103,10 +1091,11 @@ void App::onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy
 
 void App::onPointerLeave(uint32_t serial) {
   (void)serial;
+  pointerEnterSerial_ = 0;
   pointerOutput_ = nullptr;
   pressed_ = DockHit::None;
   hovered_ = DockHit::None;
-  cursorVisible_ = false;
+  cursor_.resetTracking();
   cursorHideAt_ = -1.0;
   if (scene_)
     scene_->resetPointers();
@@ -1135,8 +1124,8 @@ void App::triggerPowerAction(const char *action) {
 }
 
 void App::onPointerButton(uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
+  (void)serial;
   (void)time;
-  pointerSerial_ = serial;
   if (button != 0x110 || !pointerOutput_ || !scene_ || scene_->unlocking())
     return;
   float px = float(pointerX_ * pointerOutput_->scale);
@@ -1865,9 +1854,9 @@ int App::runSelfCheck() {
 #ifdef HAVE_FRACTIONAL_SCALE
       hasFrac = (viewporter_ != nullptr && fracScaleMgr_ != nullptr);
 #endif
-      std::printf("[check] wayland: ok (outputs=%zu, compositor=%d, lock=%d, seat=%d, frac=%d)\n",
+      std::printf("[check] wayland: ok (outputs=%zu, compositor=%d, lock=%d, seat=%d, frac=%d, cursorShape=%d)\n",
                   outputs_.size(), compositor_ != nullptr, lockMgr_ != nullptr, seat_ != nullptr,
-                  hasFrac ? 1 : 0);
+                  hasFrac ? 1 : 0, cursor_.hasShapeManager() ? 1 : 0);
       if (!compositor_ || !lockMgr_)
         ok = false;
       std::string glErr;
@@ -1948,21 +1937,7 @@ int App::run() {
   setupSignals();
   setupInotify();
   repeatFd_ = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-  if (shm_) {
-    cursorTheme_ = wl_cursor_theme_load(nullptr, 24, shm_);
-    if (cursorTheme_) {
-      cursorDefault_ = wl_cursor_theme_get_cursor(cursorTheme_, "left_ptr");
-      if (!cursorDefault_)
-        cursorDefault_ = wl_cursor_theme_get_cursor(cursorTheme_, "default");
-      cursorPointer_ = wl_cursor_theme_get_cursor(cursorTheme_, "hand2");
-      if (!cursorPointer_)
-        cursorPointer_ = wl_cursor_theme_get_cursor(cursorTheme_, "pointer");
-      cursorText_ = wl_cursor_theme_get_cursor(cursorTheme_, "text");
-      if (!cursorText_)
-        cursorText_ = wl_cursor_theme_get_cursor(cursorTheme_, "xterm");
-    }
-    cursorSurface_ = wl_compositor_create_surface(compositor_);
-  }
+  cursor_.setDisplayObjects(compositor_, shm_);
   refreshBattery(true);
   refreshNotifications();
   refreshXkbState();

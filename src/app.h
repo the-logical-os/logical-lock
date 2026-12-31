@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "config.h"
+#include "cursor_manager.h"
 #include "layout.h"
 #include "notifications.h"
 #include "pam_auth.h"
@@ -112,7 +113,6 @@ private:
   void disarmRepeat();
   int nextTimeoutMs();
   void updatePointer(DockHit hit, bool fromMotion);
-  void applyCursor(wl_cursor *cur);
   void hideCursor();
   void triggerPowerAction(const char *action);
 
@@ -133,17 +133,12 @@ private:
   std::vector<std::unique_ptr<Output>> outputs_;
 
   // Pointer / cursor state
-  wl_cursor_theme *cursorTheme_ = nullptr;
-  wl_cursor *cursorDefault_ = nullptr;
-  wl_cursor *cursorPointer_ = nullptr;
-  wl_cursor *cursorText_ = nullptr;
-  wl_surface *cursorSurface_ = nullptr;
-  uint32_t pointerSerial_ = 0;
+  CursorManager cursor_;
+  uint32_t pointerEnterSerial_ = 0;
   Output *pointerOutput_ = nullptr;
   DockHit hovered_ = DockHit::None;
   DockHit pressed_ = DockHit::None;
   double pointerX_ = 0.0, pointerY_ = 0.0;
-  bool cursorVisible_ = false;
   bool pointerMoved_ = false;
   double cursorHideAt_ = -1.0;
 
