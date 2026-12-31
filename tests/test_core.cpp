@@ -19,6 +19,7 @@
 #include "layout.h"
 #include "notifications.h"
 #include "password_buf.h"
+#include "power_actions.h"
 #include "scene.h"
 #include "shapes.h"
 #include "spring.h"
@@ -292,6 +293,47 @@ static void testJsonAndConfig() {
   CHECK(loaded.digital.preset == "editorial_serif" && !loaded.hour24 && loaded.secondPrecision);
   CHECK(!loadPaletteSafe(loadedPal));
   CHECK(loadedPal.primary.b > 0.15f);
+  // Fail-closed startup config & path validation
+  {
+    LockConfig fc;
+    fc.requirePasswordToPower = false;
+    fc.showNotifications = true;
+    applyStartupConfigFailClosed(fc, true);
+    CHECK(!fc.requirePasswordToPower && fc.showNotifications);
+    applyStartupConfigFailClosed(fc, false);
+    CHECK(fc.requirePasswordToPower && !fc.showNotifications);
+
+    CHECK(isSafeLocalPath(""));
+    CHECK(isSafeLocalPath("/home/user/.local/state/logical/notifications.json"));
+    CHECK(!isSafeLocalPath("/home/user/../etc/shadow"));
+    CHECK(!isSafeLocalPath("foo/../bar"));
+    CHECK(!isSafeLocalPath(std::string("a\0b", 3)));
+    CHECK(!isSafeLocalPath("bad\npath"));
+  }
+
+  // Power action allow-list & strict policy gating
+  {
+    CHECK(isAllowedPowerAction("suspend"));
+    CHECK(isAllowedPowerAction("poweroff"));
+    CHECK(isAllowedPowerAction("reboot"));
+    CHECK(!isAllowedPowerAction("halt"));
+    CHECK(!isAllowedPowerAction("poweroff; id"));
+    CHECK(!isAllowedPowerAction(""));
+
+    // Poweroff & reboot gated when requirePasswordToPower is true
+    CHECK(!canExecutePowerAction("poweroff", true, true, false));
+    CHECK(!canExecutePowerAction("reboot", true, true, false));
+    CHECK(canExecutePowerAction("poweroff", true, true, true));
+    CHECK(canExecutePowerAction("reboot", true, true, true));
+    CHECK(canExecutePowerAction("poweroff", false, true, false));
+    CHECK(canExecutePowerAction("reboot", false, true, false));
+    // Hidden power buttons deny unauthenticated actions
+    CHECK(!canExecutePowerAction("poweroff", false, false, false));
+    CHECK(!canExecutePowerAction("suspend", false, false, false));
+    CHECK(canExecutePowerAction("suspend", true, true, false));
+    CHECK(!canExecutePowerAction("exec:sh", false, true, true));
+  }
+
   std::error_code ec;
   fs::remove_all(tmpRoot, ec);
 }

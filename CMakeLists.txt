@@ -175,6 +175,7 @@ add_executable(logical-lock
     src/renderer.cpp
     src/cursor_manager.cpp
     src/panel_handoff.cpp
+    src/power_actions.cpp
     src/pam_auth.cpp
     src/app.cpp
     src/main.cpp)

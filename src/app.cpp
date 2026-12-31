@@ -1,5 +1,6 @@
 #include "app.h"
 #include "clock_presets.h"
+#include "power_actions.h"
 #include "xkb_layout.h"
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -184,37 +185,6 @@ const char *composeLocale() {
   if (!loc || !*loc)
     loc = std::getenv("LANG");
   return (loc && *loc) ? loc : "C";
-}
-
-bool spawnDetachedPower(const char *action) {
-  if (!action)
-    return false;
-  pid_t pid = fork();
-  if (pid < 0)
-    return false;
-  if (pid == 0) {
-    pid_t grand = fork();
-    if (grand < 0)
-      _exit(127);
-    if (grand > 0)
-      _exit(0);
-    setsid();
-    int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
-    if (devnull >= 0) {
-      dup2(devnull, STDIN_FILENO);
-      dup2(devnull, STDOUT_FILENO);
-      dup2(devnull, STDERR_FILENO);
-      if (devnull > STDERR_FILENO)
-        close(devnull);
-    }
-    execlp("systemctl", "systemctl", action, static_cast<char *>(nullptr));
-    execlp("loginctl", "loginctl", action, static_cast<char *>(nullptr));
-    _exit(127);
-  }
-  int status = 0;
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-  }
-  return true;
 }
 
 // One-shot wlr-screencopy job used to grab the live desktop right before the
@@ -707,11 +677,12 @@ void App::onLocked() {
 }
 
 void App::onFinished() {
-  LLOG("ext_session_lock_v1.finished received (locked=%d)", locked_);
+  LLOG("ext_session_lock_v1.finished received (locked=%d authVerified=%d)", locked_,
+       authVerified_);
   finished_ = true;
   running_ = false;
-  if (!locked_) {
-    LLOG("compositor refused the lock (another locker already running?)");
+  if (!authVerified_) {
+    LLOG("session lock terminated without verified authentication");
     exitCode_ = 1;
   }
 }
@@ -1114,13 +1085,20 @@ void App::onPointerMotion(uint32_t time, double sx, double sy) {
   updatePointer(h, true);
 }
 
-void App::triggerPowerAction(const char *action) {
+void App::triggerPowerAction(const char *action, bool authenticated) {
+  if (!action ||
+      !canExecutePowerAction(action, cfg_.requirePasswordToPower, cfg_.showPower, authenticated)) {
+    LLOG("power action '%s' denied by policy (requirePw=%d showPower=%d auth=%d)",
+         action ? action : "null", cfg_.requirePasswordToPower ? 1 : 0, cfg_.showPower ? 1 : 0,
+         authenticated ? 1 : 0);
+    return;
+  }
   double now = nowSeconds();
   if (now - lastPowerActionAt_ < 1.5)
     return;
   lastPowerActionAt_ = now;
   LLOG("power action: %s", action);
-  spawnDetachedPower(action);
+  executePowerAction(action);
 }
 
 void App::onPointerButton(uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
@@ -1167,15 +1145,24 @@ void App::onPointerButton(uint32_t serial, uint32_t time, uint32_t button, uint3
     } else if (was == DockHit::Password) {
       scene_->touch(now);
     } else if (was == DockHit::Sleep) {
-      triggerPowerAction("suspend");
+      if (cfg_.showPower)
+        triggerPowerAction("suspend", false);
     } else if (was == DockHit::Poweroff) {
+      if (!cfg_.showPower) {
+        wakeAll();
+        return;
+      }
       if (!cfg_.requirePasswordToPower)
-        triggerPowerAction("poweroff");
+        triggerPowerAction("poweroff", false);
       else
         scene_->toggleTargetAction(TargetAction::Poweroff, now);
     } else if (was == DockHit::Reboot) {
+      if (!cfg_.showPower) {
+        wakeAll();
+        return;
+      }
       if (!cfg_.requirePasswordToPower)
-        triggerPowerAction("reboot");
+        triggerPowerAction("reboot", false);
       else
         scene_->toggleTargetAction(TargetAction::Reboot, now);
     }
@@ -1573,9 +1560,10 @@ void App::draw(Output *o) {
     return;
   std::string err;
   if (!renderer_.ensureReady(err)) {
-    LLOG("late GLES failure: %s", err.c_str());
+    // Fail closed: NEVER call unlock_and_destroy() on render failure.
+    LLOG("late GLES failure: %s (exiting fail-closed without unlocking)", err.c_str());
     exitCode_ = 2;
-    doUnlock();
+    running_ = false;
     return;
   }
   const int W = std::max(1, int(std::lround(double(o->w) * double(o->scale))));
@@ -1606,7 +1594,7 @@ void App::draw(Output *o) {
 }
 
 void App::doUnlock() {
-  if (!lock_)
+  if (!authVerified_ || !lock_)
     return;
   LLOG("unlocking (unlock_and_destroy)");
   disarmRepeat();
@@ -1618,9 +1606,9 @@ void App::doUnlock() {
   panelHandoff_.restore();
   running_ = false;
   if (pendingAction_ == TargetAction::Poweroff)
-    spawnDetachedPower("poweroff");
+    triggerPowerAction("poweroff", true);
   else if (pendingAction_ == TargetAction::Reboot)
-    spawnDetachedPower("reboot");
+    triggerPowerAction("reboot", true);
   if (alsoInhibitIdle_) {
     LLOG("note: Ctrl+Enter idle-inhibit requested (no documented dock IPC adapter)");
     alsoInhibitIdle_ = false;
@@ -1878,7 +1866,11 @@ int App::runSelfCheck() {
 
 // ------------------------------------------------------------------ main loop
 int App::run() {
-  loadConfigSafe(cfg_);
+  bool cfgOk = loadConfigSafe(cfg_);
+  applyStartupConfigFailClosed(cfg_, cfgOk);
+  if (!cfgOk)
+    LLOG("warning: lock.json invalid/unreadable; failing closed "
+         "(requirePasswordToPower=true, showNotifications=false)");
   loadPaletteSafe(pal_);
   userText_ = pam_.user().empty() ? (std::getenv("USER") ? std::getenv("USER") : "user")
                                   : pam_.user();
@@ -1977,8 +1969,20 @@ int App::run() {
 
   const char *why = "running_ cleared";
   while (running_) {
-    while (wl_display_prepare_read(dpy_) != 0)
-      wl_display_dispatch_pending(dpy_);
+    bool prepared = false;
+    while (!prepared) {
+      if (wl_display_prepare_read(dpy_) == 0) {
+        prepared = true;
+        break;
+      }
+      if (wl_display_dispatch_pending(dpy_) < 0) {
+        why = "wl_display_dispatch_pending failed";
+        running_ = false;
+        break;
+      }
+    }
+    if (!prepared)
+      break;
     if (wl_display_flush(dpy_) < 0 && errno != EAGAIN) {
       wl_display_cancel_read(dpy_);
       why = "wl_display_flush failed";
@@ -2027,7 +2031,10 @@ int App::run() {
       why = "Wayland socket error/hangup";
       break;
     }
-    wl_display_dispatch_pending(dpy_);
+    if (wl_display_dispatch_pending(dpy_) < 0) {
+      why = "wl_display_dispatch_pending failed";
+      break;
+    }
     if (!running_)
       break;
 
@@ -2056,6 +2063,7 @@ int App::run() {
           scene_->wake(nowSeconds());
           scene_->authResult(ok, nowSeconds());
           if (ok) {
+            authVerified_ = true;
             unlockStartedAt_ = nowSeconds();
             wipePassword();
           } else {

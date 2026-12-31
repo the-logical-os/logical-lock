@@ -114,7 +114,7 @@ private:
   int nextTimeoutMs();
   void updatePointer(DockHit hit, bool fromMotion);
   void hideCursor();
-  void triggerPowerAction(const char *action);
+  void triggerPowerAction(const char *action, bool authenticated = false);
 
   wl_display *dpy_ = nullptr;
   wl_registry *reg_ = nullptr;
@@ -181,6 +181,7 @@ private:
   double lastBatteryCheck_ = -1.0;
 
   bool locked_ = false, finished_ = false, running_ = true, sceneStarted_ = false;
+  bool authVerified_ = false;
   int exitCode_ = 0;
   double unlockStartedAt_ = -1.0;
   int lastMinute_ = -1;
