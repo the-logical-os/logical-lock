@@ -18,6 +18,7 @@
 #include "hypr_windows.h"
 #include "json.h"
 #include "layout.h"
+#include "lock_handoff.h"
 #include "notifications.h"
 #include "password_buf.h"
 #include "power_actions.h"
@@ -1211,10 +1212,151 @@ static void testHyprWindowsAndScatter() {
   }
 }
 
+static void testParallelHandoffStateMachine() {
+  // Fast-path fallback when no panels respond, layer-shell missing, or no outputs
+  {
+    LockHandoffState h;
+    CHECK(h.enter(10.0, false, true, true) == LockPhase::SessionLocked);
+    CHECK(h.nextDeadline() < 0.0);
+    CHECK(!h.shouldBeginSessionLockHandoff(20.0));
+    CHECK(h.onAuthVerified(11.0, false, true, true, true) == LockPhase::UnlockingDirect);
+    h.onExitCompleted();
+    CHECK(h.phase() == LockPhase::Done);
+
+    LockHandoffState h2;
+    CHECK(h2.enter(10.0, true, false, true) == LockPhase::SessionLocked);
+    CHECK(h2.onAuthVerified(11.0, true, false, true, true) == LockPhase::UnlockingDirect);
+
+    LockHandoffState h3;
+    CHECK(h3.enter(10.0, true, true, false) == LockPhase::SessionLocked);
+    CHECK(h3.onAuthVerified(11.0, true, true, false, true) == LockPhase::UnlockingDirect);
+  }
+
+  // Parallel TOP -> ext-session-lock-v1 handoff preserves Scene progress, password slots, and verifying_
+  {
+    LockConfig cfg;
+    cfg.blurEnable = true;
+    Scene sc(cfg);
+    LockHandoffState h;
+    const double t0 = 10.0;
+    CHECK(h.enter(t0, true, true, true) == LockPhase::PreLockTop);
+    CHECK(std::fabs(h.nextDeadline() - (t0 + LockHandoffState::kPreLockHandoffSec)) < 1e-9);
+    sc.start(t0);
+
+    auto stepTo = [&](double &cur, double target) {
+      while (cur + 1e-6 < target) {
+        cur = std::min(target, cur + 0.010);
+        sc.advance(cur);
+      }
+    };
+
+    double cur = t0;
+    stepTo(cur, t0 + 0.050);
+    CHECK(sc.enterElapsedSec() > 0.045f);
+    sc.typed(cur);
+    sc.typed(cur);
+    sc.typed(cur);
+    CHECK(sc.liveCount() == 3);
+
+    stepTo(cur, t0 + 0.150);
+    sc.submit(cur);
+    CHECK(sc.verifying());
+
+    stepTo(cur, t0 + 0.219);
+    CHECK(!h.shouldBeginSessionLockHandoff(cur));
+    stepTo(cur, t0 + 0.220);
+    CHECK(h.shouldBeginSessionLockHandoff(cur));
+
+    const float enterAt220 = sc.enterElapsedSec();
+    const float blurAt220 = sc.blurAmount();
+    const float clockAt220 = sc.clockAlpha();
+    const float tbAt220 = sc.toolbarOpacity();
+    CHECK(enterAt220 > 0.215f && enterAt220 < 0.225f);
+
+    h.beginSessionLockHandoff(cur);
+    CHECK(h.phase() == LockPhase::HandoffToSessionLock);
+    CHECK(!h.shouldBeginSessionLockHandoff(cur + 1.0));
+    CHECK(std::fabs(h.nextDeadline() - (cur + LockHandoffState::kLockHandoffSafetySec)) < 1e-9);
+
+    // Do NOT call sc.start() again across the handoff boundary.
+    stepTo(cur, t0 + 0.236);
+    CHECK(sc.enterElapsedSec() > enterAt220);
+    CHECK(sc.blurAmount() + 1e-5f >= blurAt220);
+    CHECK(sc.clockAlpha() + 1e-5f >= clockAt220);
+    CHECK(sc.toolbarOpacity() + 1e-5f >= tbAt220);
+    CHECK(sc.liveCount() == 3);
+    CHECK(sc.verifying());
+
+    stepTo(cur, t0 + 0.450);
+    CHECK(sc.enterElapsedSec() >= Scene::kEnterDurationSec - 1e-4f);
+    CHECK(sc.liveCount() == 3);
+    CHECK(sc.verifying());
+
+    h.onAllLockSurfacesCommitted();
+    CHECK(h.phase() == LockPhase::SessionLocked);
+    CHECK(h.nextDeadline() < 0.0);
+
+    // Parallel unlock happy path
+    const double t1 = 20.0;
+    CHECK(h.onAuthVerified(t1, true, true, true, true) == LockPhase::PostUnlockPrepare);
+    CHECK(std::fabs(h.nextDeadline() - (t1 + LockHandoffState::kUnlockPrepareTimeoutSec)) < 1e-9);
+    CHECK(!h.shouldFallbackUnlockPrepare(t1 + 0.079));
+    h.onPostUnlockTopActivated();
+    CHECK(h.phase() == LockPhase::PostUnlockTop);
+    CHECK(h.nextDeadline() < 0.0);
+    sc.authResult(true, t1 + 0.005);
+    CHECK(sc.unlocking());
+    double ucur = t1 + 0.005;
+    stepTo(ucur, t1 + 0.005 + Scene::kUnlockDurationSec + 0.010);
+    CHECK(sc.unlockFinished());
+    h.onExitCompleted();
+    CHECK(h.phase() == LockPhase::Done);
+  }
+
+  // Fail-closed error during PreLockTop & safety deadline during handoff
+  {
+    LockHandoffState h;
+    const double t0 = 5.0;
+    CHECK(h.enter(t0, true, true, true) == LockPhase::PreLockTop);
+    h.onPreLockError(t0 + 0.025);
+    CHECK(h.phase() == LockPhase::HandoffToSessionLock);
+    CHECK(!h.shouldForceCompleteLockHandoff(t0 + 0.524));
+    CHECK(h.shouldForceCompleteLockHandoff(t0 + 0.525));
+    h.onAllLockSurfacesCommitted();
+    CHECK(h.phase() == LockPhase::SessionLocked);
+  }
+
+  // Parallel unlock prepare timeout falls back to direct unlock
+  {
+    LockHandoffState h;
+    CHECK(h.enter(1.0, true, true, true) == LockPhase::PreLockTop);
+    h.beginSessionLockHandoff(1.220);
+    h.onAllLockSurfacesCommitted();
+    const double t1 = 3.0;
+    CHECK(h.onAuthVerified(t1, true, true, true, true) == LockPhase::PostUnlockPrepare);
+    CHECK(h.shouldFallbackUnlockPrepare(t1 + LockHandoffState::kUnlockPrepareTimeoutSec));
+    h.fallbackUnlockPrepareToDirect();
+    CHECK(h.phase() == LockPhase::UnlockingDirect);
+    h.onExitCompleted();
+    CHECK(h.phase() == LockPhase::Done);
+  }
+
+  // Early auth during PreLockTop (before ext-session-lock-v1 acquired)
+  {
+    LockHandoffState h;
+    CHECK(h.enter(2.0, true, true, true) == LockPhase::PreLockTop);
+    CHECK(h.onAuthVerified(2.100, true, true, true, false) == LockPhase::PostUnlockTop);
+    CHECK(h.nextDeadline() < 0.0);
+    h.onExitCompleted();
+    CHECK(h.phase() == LockPhase::Done);
+  }
+}
+
 int main() {
   testJsonAndConfig();
   testCursorEnv();
   testHyprWindowsAndScatter();
+  testParallelHandoffStateMachine();
   testMotionAndScene();
   testResponsiveLayouts();
   testPasswordBuffer();
