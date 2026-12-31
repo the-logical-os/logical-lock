@@ -135,6 +135,10 @@ std::string configHome();
 std::string stateHome();
 std::string cacheHome();
 std::string expandUser(const std::string &p);
+// Rejects NUL bytes, ASCII control chars, and ".." path traversal components.
+bool isSafeLocalPath(const std::string &path);
+// Fails closed when startup lock.json was corrupt or unreadable.
+void applyStartupConfigFailClosed(LockConfig &cfg, bool loadOk);
 
 // Parses lock config JSON onto `inOut`. Returns false and leaves `inOut`
 // unchanged on empty/corrupt/non-object JSON.

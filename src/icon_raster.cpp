@@ -61,11 +61,16 @@ std::string decodeUri(const std::string &uri) {
     if (p[i] == '%' && i + 2 < p.size()) {
       int hi = hexDigit(p[i + 1]), lo = hexDigit(p[i + 2]);
       if (hi >= 0 && lo >= 0) {
-        out.push_back(static_cast<char>((hi << 4) | lo));
+        char decoded = static_cast<char>((hi << 4) | lo);
+        if (decoded == '\0')
+          return "";
+        out.push_back(decoded);
         i += 2;
         continue;
       }
     }
+    if (p[i] == '\0')
+      return "";
     out.push_back(p[i]);
   }
   return out;
@@ -131,15 +136,59 @@ std::vector<std::string> iconSearchDirs() {
   return dirs;
 }
 
+bool hasAllowedIconExt(const std::string &path) {
+  std::string ext = toLowerAscii(fs::path(path).extension().string());
+  return ext == ".svg" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
+         ext == ".webp" || ext == ".xpm";
+}
+
+bool isUnderSafeIconPrefix(const std::string &canonicalPath) {
+  const char *envHome = std::getenv("HOME");
+  const std::string home = envHome && *envHome ? envHome : "/tmp";
+  const std::string prefixes[] = {
+      "/usr/share/",
+      "/usr/local/share/",
+      "/var/lib/flatpak/",
+      home + "/.local/share/",
+      home + "/.icons/",
+      home + "/.cache/",
+      "/tmp/",
+  };
+  for (const auto &pref : prefixes) {
+    if (canonicalPath.rfind(pref, 0) == 0)
+      return true;
+  }
+  return false;
+}
+
 std::string resolveIconPath(const std::string &name) {
-  if (name.empty())
+  if (name.empty() || name.find('\0') != std::string::npos ||
+      name.find('\\') != std::string::npos)
     return "";
+  size_t pos = 0;
+  while (pos <= name.size()) {
+    size_t slash = name.find('/', pos);
+    size_t end = (slash == std::string::npos) ? name.size() : slash;
+    if (end - pos == 2 && name[pos] == '.' && name[pos + 1] == '.')
+      return "";
+    if (slash == std::string::npos)
+      break;
+    pos = slash + 1;
+  }
   std::error_code ec;
   if (name[0] == '/') {
-    if (fs::is_regular_file(name, ec))
-      return name;
-    return "";
+    if (!hasAllowedIconExt(name))
+      return "";
+    fs::path canon = fs::canonical(name, ec);
+    if (ec)
+      return "";
+    std::string cs = canon.string();
+    if (!isUnderSafeIconPrefix(cs) || !fs::is_regular_file(canon, ec))
+      return "";
+    return cs;
   }
+  if (name.find('/') != std::string::npos)
+    return "";
   static const char *const exts[] = {".svg", ".png", ".xpm", ""};
   static const std::vector<std::string> dirs = iconSearchDirs();
   for (const auto &dir : dirs)

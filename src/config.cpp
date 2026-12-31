@@ -173,11 +173,15 @@ void applyLockJson(const Json &j, LockConfig &c) {
   c.showNotifications = j.boolean("notifications.show", c.showNotifications);
   c.notificationMaxAgeSec =
       std::clamp(int(j.num("notifications.maxAgeSec", c.notificationMaxAgeSec)), 60, 86400);
-  if (const Json *nf = j.path("notifications.stateFile"); nf && nf->type == Json::Str)
-    c.notificationStateFile = expandUser(sanitizeTextField(nf->s, 512));
+  if (const Json *nf = j.path("notifications.stateFile"); nf && nf->type == Json::Str) {
+    std::string p = expandUser(sanitizeTextField(nf->s, 512));
+    c.notificationStateFile = isSafeLocalPath(p) ? std::move(p) : "";
+  }
 
-  if (const Json *wp = j.path("wallpaper"); wp && wp->type == Json::Str)
-    c.wallpaperOverride = expandUser(sanitizeTextField(wp->s, 1024));
+  if (const Json *wp = j.path("wallpaper"); wp && wp->type == Json::Str) {
+    std::string p = expandUser(sanitizeTextField(wp->s, 1024));
+    c.wallpaperOverride = isSafeLocalPath(p) ? std::move(p) : "";
+  }
 
   syncAliases(c);
 }
@@ -285,6 +289,33 @@ std::string expandUser(const std::string &p) {
   return p;
 }
 
+bool isSafeLocalPath(const std::string &path) {
+  if (path.empty())
+    return true;
+  for (unsigned char c : path) {
+    if (c < 0x20u || c == 0x7Fu)
+      return false;
+  }
+  size_t pos = 0;
+  while (pos <= path.size()) {
+    size_t slash = path.find('/', pos);
+    size_t end = (slash == std::string::npos) ? path.size() : slash;
+    if (end - pos == 2 && path[pos] == '.' && path[pos + 1] == '.')
+      return false;
+    if (slash == std::string::npos)
+      break;
+    pos = slash + 1;
+  }
+  return true;
+}
+
+void applyStartupConfigFailClosed(LockConfig &cfg, bool loadOk) {
+  if (!loadOk) {
+    cfg.requirePasswordToPower = true;
+    cfg.showNotifications = false;
+  }
+}
+
 bool parseConfigJson(const std::string &jsonText, LockConfig &inOut) {
   Json j;
   if (!parseJson(jsonText, j) || j.type != Json::Obj)
@@ -318,12 +349,14 @@ bool loadConfigSafe(LockConfig &inOut) {
   }
 
   if (!next.wallpaperOverride.empty()) {
-    next.wallpaperPath = next.wallpaperOverride;
+    next.wallpaperPath = isSafeLocalPath(next.wallpaperOverride) ? next.wallpaperOverride : "";
   } else {
     Json w;
     if (readJsonFile(dir + "/wallpaper.json", w)) {
-      if (auto *p = w.deepFind("wallpaperPath"); p && p->type == Json::Str)
-        next.wallpaperPath = expandUser(sanitizeTextField(p->s, 1024));
+      if (auto *p = w.deepFind("wallpaperPath"); p && p->type == Json::Str) {
+        std::string wp = expandUser(sanitizeTextField(p->s, 1024));
+        next.wallpaperPath = isSafeLocalPath(wp) ? std::move(wp) : "";
+      }
     }
   }
   inOut = std::move(next);
