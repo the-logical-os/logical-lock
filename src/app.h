@@ -5,6 +5,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -92,9 +93,11 @@ private:
   void applyOutputGeometry(Output *o);
   void setupSignals();
   void setupInotify();
+  void syncNotifWatch();
   void handleInotify();
   void startWallpaperDecode();
   void stopWallpaperThread();
+  void harvestWallpaper();
   void waitForWallpaperPreload();
   void captureDesktops();
   void wakeAll();
@@ -106,7 +109,8 @@ private:
   void submitPassword();
   void refreshXkbState();
   bool refreshBattery(bool force = false);
-  void refreshNotifications();
+  void refreshNotifications(bool force = false);
+  void updateNotificationAges();
   FrameInfo makeFrameInfo();
   void doUnlock();
   void armRepeat(uint32_t code);
@@ -121,6 +125,7 @@ private:
   wl_compositor *compositor_ = nullptr;
   wl_shm *shm_ = nullptr;
   wl_seat *seat_ = nullptr;
+  uint32_t seatName_ = 0;
   wl_keyboard *kbd_ = nullptr;
   wl_pointer *ptr_ = nullptr;
   ext_session_lock_manager_v1 *lockMgr_ = nullptr;
@@ -160,6 +165,9 @@ private:
   int inotifyFd_ = -1;
   int wdConfig_ = -1;
   int wdState_ = -1;
+  int wdNotif_ = -1;
+  std::string notifWatchDir_;
+  std::string notifWatchFile_;
 
   LockConfig cfg_;
   Palette pal_;
@@ -199,6 +207,7 @@ private:
   int wallFd_ = -1;
   bool wallDecodePending_ = false;
   std::thread wallThread_;
+  std::mutex wallMu_;
   std::vector<uint8_t> wallPixels_;
   int wallW_ = 0, wallH_ = 0;
 };

@@ -289,8 +289,7 @@ void Scene::markDying(PasswordCharSlot &slot) {
   slot.death.animateTo(1.f, 0.120f, CurveId::EmphasizedAccel);
 }
 
-void Scene::clearSlots(float duration) {
-  (void)duration;
+void Scene::clearSlots() {
   for (auto &s : slots_)
     markDying(s);
 }

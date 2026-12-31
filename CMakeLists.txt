@@ -173,6 +173,7 @@ add_executable(logical-lock
     src/text_raster.cpp
     src/icon_raster.cpp
     src/renderer.cpp
+    src/screencopy.cpp
     src/cursor_manager.cpp
     src/panel_handoff.cpp
     src/power_actions.cpp

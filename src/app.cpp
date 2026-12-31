@@ -1,6 +1,7 @@
 #include "app.h"
 #include "clock_presets.h"
 #include "power_actions.h"
+#include "screencopy.h"
 #include "xkb_layout.h"
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -12,10 +13,8 @@
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
@@ -187,189 +186,6 @@ const char *composeLocale() {
   return (loc && *loc) ? loc : "C";
 }
 
-// One-shot wlr-screencopy job used to grab the live desktop right before the
-// lock surface is activated, so enter/exit can blend from the real desktop.
-struct CaptureJob {
-  wl_shm *shm = nullptr;
-  Output *output = nullptr;
-  zwlr_screencopy_frame_v1 *frame = nullptr;
-  wl_buffer *buffer = nullptr;
-  void *map = nullptr;
-  size_t mapSize = 0;
-  uint32_t format = 0, width = 0, height = 0, stride = 0;
-  bool yInvert = false;
-  bool copySent = false;
-  bool ready = false;
-  bool failed = false;
-};
-
-bool captureFormatSupported(uint32_t format) {
-  switch (format) {
-  case WL_SHM_FORMAT_ARGB8888:
-  case WL_SHM_FORMAT_XRGB8888:
-  case WL_SHM_FORMAT_ABGR8888:
-  case WL_SHM_FORMAT_XBGR8888:
-  case WL_SHM_FORMAT_RGBA8888:
-  case WL_SHM_FORMAT_RGBX8888:
-  case WL_SHM_FORMAT_BGRA8888:
-  case WL_SHM_FORMAT_BGRX8888:
-    return true;
-  default:
-    return false;
-  }
-}
-
-bool convertCaptureToRgba(const CaptureJob &job, std::vector<uint8_t> &out) {
-  if (!job.map || job.mapSize == 0 || job.width == 0 || job.height == 0 ||
-      uint64_t(job.stride) < uint64_t(job.width) * 4 ||
-      job.mapSize < size_t(job.stride) * size_t(job.height))
-    return false;
-  int rIdx = 0, gIdx = 1, bIdx = 2;
-  switch (job.format) {
-  case WL_SHM_FORMAT_ARGB8888:
-  case WL_SHM_FORMAT_XRGB8888:
-    // DRM little-endian word A/X:R:G:B -> memory bytes B,G,R,A/X
-    rIdx = 2;
-    gIdx = 1;
-    bIdx = 0;
-    break;
-  case WL_SHM_FORMAT_ABGR8888:
-  case WL_SHM_FORMAT_XBGR8888:
-    // DRM little-endian word A/X:B:G:R -> memory bytes R,G,B,A/X
-    rIdx = 0;
-    gIdx = 1;
-    bIdx = 2;
-    break;
-  case WL_SHM_FORMAT_RGBA8888:
-  case WL_SHM_FORMAT_RGBX8888:
-    // DRM little-endian word R:G:B:A/X -> memory bytes A/X,B,G,R
-    rIdx = 3;
-    gIdx = 2;
-    bIdx = 1;
-    break;
-  case WL_SHM_FORMAT_BGRA8888:
-  case WL_SHM_FORMAT_BGRX8888:
-    // DRM little-endian word B:G:R:A/X -> memory bytes A/X,R,G,B
-    rIdx = 1;
-    gIdx = 2;
-    bIdx = 3;
-    break;
-  default:
-    return false;
-  }
-  out.resize(size_t(job.width) * size_t(job.height) * 4);
-  const uint8_t *base = static_cast<const uint8_t *>(job.map);
-  for (uint32_t y = 0; y < job.height; ++y) {
-    uint32_t sy = job.yInvert ? (job.height - 1 - y) : y;
-    const uint8_t *src = base + size_t(sy) * job.stride;
-    uint8_t *dst = out.data() + size_t(y) * job.width * 4;
-    for (uint32_t x = 0; x < job.width; ++x) {
-      const uint8_t *p = src + size_t(x) * 4;
-      dst[size_t(x) * 4 + 0] = p[rIdx];
-      dst[size_t(x) * 4 + 1] = p[gIdx];
-      dst[size_t(x) * 4 + 2] = p[bIdx];
-      dst[size_t(x) * 4 + 3] = 255;
-    }
-  }
-  return true;
-}
-
-void freeCaptureJob(CaptureJob &job) {
-  if (job.frame) {
-    zwlr_screencopy_frame_v1_destroy(job.frame);
-    job.frame = nullptr;
-  }
-  if (job.buffer) {
-    wl_buffer_destroy(job.buffer);
-    job.buffer = nullptr;
-  }
-  if (job.map) {
-    munmap(job.map, job.mapSize);
-    job.map = nullptr;
-    job.mapSize = 0;
-  }
-}
-
-void screencopyBuffer(void *d, zwlr_screencopy_frame_v1 *frame, uint32_t format, uint32_t width,
-                      uint32_t height, uint32_t stride) {
-  auto *job = static_cast<CaptureJob *>(d);
-  if (!job || job->copySent || job->ready || job->failed)
-    return;
-  const uint64_t size64 = uint64_t(stride) * uint64_t(height);
-  if (width == 0 || height == 0 || width > 16384 || height > 16384 ||
-      uint64_t(stride) < uint64_t(width) * 4 || size64 == 0 || size64 > 0x7fffffffULL ||
-      !captureFormatSupported(format) || !job->shm) {
-    job->failed = true;
-    return;
-  }
-  const size_t size = size_t(size64);
-  int fd = memfd_create("logical-lock-capture", MFD_CLOEXEC);
-  if (fd < 0 || ftruncate(fd, off_t(size)) != 0) {
-    if (fd >= 0)
-      close(fd);
-    job->failed = true;
-    return;
-  }
-  void *map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-  if (map == MAP_FAILED) {
-    close(fd);
-    job->failed = true;
-    return;
-  }
-  wl_shm_pool *pool = wl_shm_create_pool(job->shm, fd, int32_t(size));
-  if (!pool) {
-    munmap(map, size);
-    close(fd);
-    job->failed = true;
-    return;
-  }
-  wl_buffer *buffer =
-      wl_shm_pool_create_buffer(pool, 0, int32_t(width), int32_t(height), int32_t(stride), format);
-  wl_shm_pool_destroy(pool);
-  close(fd);
-  if (!buffer) {
-    munmap(map, size);
-    job->failed = true;
-    return;
-  }
-  job->buffer = buffer;
-  job->map = map;
-  job->mapSize = size;
-  job->format = format;
-  job->width = width;
-  job->height = height;
-  job->stride = stride;
-  job->copySent = true;
-  zwlr_screencopy_frame_v1_copy(frame, buffer);
-}
-
-void screencopyFlags(void *d, zwlr_screencopy_frame_v1 *, uint32_t flags) {
-  auto *job = static_cast<CaptureJob *>(d);
-  if (job)
-    job->yInvert = (flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-}
-
-void screencopyReady(void *d, zwlr_screencopy_frame_v1 *, uint32_t, uint32_t, uint32_t) {
-  auto *job = static_cast<CaptureJob *>(d);
-  if (job && !job->failed)
-    job->ready = true;
-}
-
-void screencopyFailed(void *d, zwlr_screencopy_frame_v1 *) {
-  auto *job = static_cast<CaptureJob *>(d);
-  if (job)
-    job->failed = true;
-}
-
-void screencopyDamage(void *, zwlr_screencopy_frame_v1 *, uint32_t, uint32_t, uint32_t, uint32_t) {
-}
-void screencopyLinuxDmabuf(void *, zwlr_screencopy_frame_v1 *, uint32_t, uint32_t, uint32_t) {}
-void screencopyBufferDone(void *, zwlr_screencopy_frame_v1 *) {}
-const zwlr_screencopy_frame_v1_listener screencopyFrameL{
-    screencopyBuffer,  screencopyFlags,       screencopyReady,
-    screencopyFailed,  screencopyDamage,      screencopyLinuxDmabuf,
-    screencopyBufferDone};
-
 } // namespace
 
 // ------------------------------------------------------------------ lifecycle
@@ -489,6 +305,7 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
     shm_ = static_cast<wl_shm *>(
         wl_registry_bind(r, name, &wl_shm_interface, std::min(ver, 1u)));
   } else if (i == wl_seat_interface.name && !seat_) {
+    seatName_ = name;
     seat_ = static_cast<wl_seat *>(
         wl_registry_bind(r, name, &wl_seat_interface, std::min(ver, 5u)));
     wl_seat_add_listener(seat_, &seatL, this);
@@ -524,13 +341,36 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
     Output *raw = o.get();
     outputs_.push_back(std::move(o));
     // Never call wl_display_roundtrip inside a registry listener callback.
-    if (lock_)
+    if (lock_) {
       createLockSurface(raw);
+      if (dpy_)
+        wl_display_flush(dpy_);
+    }
   }
 }
 
 void App::onGlobalRemove(uint32_t name) {
   cursor_.clearShapeManagerIfName(name);
+  if (seat_ && name == seatName_) {
+    onPointerLeave(0);
+    disarmRepeat();
+    cursor_.detachPointer();
+    if (kbd_) {
+      wl_keyboard_release(kbd_);
+      kbd_ = nullptr;
+    }
+    if (ptr_) {
+      wl_pointer_release(ptr_);
+      ptr_ = nullptr;
+    }
+    if (wl_seat_get_version(seat_) >= 5)
+      wl_seat_release(seat_);
+    else
+      wl_seat_destroy(seat_);
+    seat_ = nullptr;
+    seatName_ = 0;
+    return;
+  }
   for (auto it = outputs_.begin(); it != outputs_.end(); ++it) {
     if ((*it)->name == name) {
       if (pointerOutput_ == it->get())
@@ -713,6 +553,35 @@ void App::setupSignals() {
     sigFd_ = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
 }
 
+void App::syncNotifWatch() {
+  if (inotifyFd_ < 0)
+    return;
+  if (wdNotif_ >= 0) {
+    inotify_rm_watch(inotifyFd_, wdNotif_);
+    wdNotif_ = -1;
+  }
+  notifWatchDir_.clear();
+  notifWatchFile_.clear();
+  if (!cfg_.showNotifications)
+    return;
+  std::string path =
+      notifSource_.path().empty() ? defaultNotificationStatePath() : notifSource_.path();
+  if (path.empty())
+    return;
+  fs::path fp(path);
+  std::string dir = fp.parent_path().string();
+  std::string file = fp.filename().string();
+  if (dir.empty() || file.empty())
+    return;
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec))
+    return;
+  notifWatchDir_ = dir;
+  notifWatchFile_ = file;
+  constexpr uint32_t kMask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE;
+  wdNotif_ = inotify_add_watch(inotifyFd_, dir.c_str(), kMask);
+}
+
 void App::setupInotify() {
   inotifyFd_ = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
   if (inotifyFd_ < 0)
@@ -725,13 +594,14 @@ void App::setupInotify() {
     wdConfig_ = inotify_add_watch(inotifyFd_, cfgDir.c_str(), kMask);
   if (fs::is_directory(stDir, ec))
     wdState_ = inotify_add_watch(inotifyFd_, stDir.c_str(), kMask);
+  syncNotifWatch();
 }
 
 void App::handleInotify() {
   if (inotifyFd_ < 0)
     return;
   char buf[4096] __attribute__((aligned(alignof(inotify_event))));
-  bool cfgChanged = false, palChanged = false;
+  bool cfgChanged = false, palChanged = false, notifChanged = false;
   while (true) {
     ssize_t n = read(inotifyFd_, buf, sizeof buf);
     if (n <= 0)
@@ -741,10 +611,13 @@ void App::handleInotify() {
       const auto *ev = reinterpret_cast<const inotify_event *>(buf + off);
       if (ev->len > 0 && off + sizeof(inotify_event) + ev->len <= size_t(n)) {
         std::string name(ev->name, strnlen(ev->name, ev->len));
-        if (name == "lock.json" || name == "system.json" || name == "wallpaper.json")
+        if (ev->wd == wdConfig_ &&
+            (name == "lock.json" || name == "system.json" || name == "wallpaper.json"))
           cfgChanged = true;
-        if (name == "colors.json")
+        if (ev->wd == wdState_ && name == "colors.json")
           palChanged = true;
+        if (wdNotif_ >= 0 && ev->wd == wdNotif_ && name == notifWatchFile_)
+          notifChanged = true;
       }
       off += sizeof(inotify_event) + ev->len;
     }
@@ -755,8 +628,9 @@ void App::handleInotify() {
       scene_->applyConfig(cfg_);
       notifSource_.setPath(cfg_.notificationStateFile);
       notifStamp_.clear();
+      syncNotifWatch();
       refreshBattery(true);
-      refreshNotifications();
+      refreshNotifications(true);
       if (cfg_.wallpaperPath != oldWall)
         startWallpaperDecode();
       LLOG("live reload: config updated");
@@ -765,6 +639,8 @@ void App::handleInotify() {
       LLOG("live reload: lock.json invalid, keeping previous config");
     }
   }
+  if (notifChanged && !cfgChanged)
+    refreshNotifications(true);
   if (palChanged) {
     if (loadPaletteSafe(pal_)) {
       LLOG("live reload: palette updated");
@@ -786,141 +662,68 @@ void App::stopWallpaperThread() {
   wallDecodePending_ = false;
 }
 
+void App::harvestWallpaper() {
+  if (wallFd_ >= 0) {
+    uint64_t n = 0;
+    while (read(wallFd_, &n, sizeof n) > 0) {
+    }
+  }
+  stopWallpaperThread();
+  std::vector<uint8_t> px;
+  int w = 0, h = 0;
+  {
+    std::lock_guard<std::mutex> g(wallMu_);
+    px = std::move(wallPixels_);
+    w = wallW_;
+    h = wallH_;
+    wallW_ = wallH_ = 0;
+  }
+  if (w > 0 && h > 0)
+    renderer_.setWallpaper(std::move(px), w, h);
+  else
+    renderer_.setWallpaper({}, 0, 0);
+}
+
 void App::waitForWallpaperPreload() {
   if (!wallDecodePending_ || wallFd_ < 0)
     return;
   pollfd p{wallFd_, POLLIN, 0};
   int rc = 0;
   do {
-    rc = poll(&p, 1, 5000);
+    rc = poll(&p, 1, 150);
   } while (rc < 0 && errno == EINTR);
   if (rc <= 0) {
-    LLOG("wallpaper preload timed out; continuing without blocking lock");
+    LLOG("wallpaper preload exceeded 150ms; continuing asynchronously");
     return;
   }
-  uint64_t n = 0;
-  if (read(wallFd_, &n, sizeof n) < 0) {
-  }
-  stopWallpaperThread();
-  if (wallW_ > 0 && wallH_ > 0)
-    renderer_.setWallpaper(std::move(wallPixels_), wallW_, wallH_);
-  else
-    renderer_.setWallpaper({}, 0, 0);
-  wallW_ = wallH_ = 0;
+  harvestWallpaper();
 }
 
 void App::captureDesktops() {
-  if (!screencopyMgr_ || !shm_ || !dpy_) {
-    LLOG("screencopy unavailable (%s); using wallpaper fallback",
-         !screencopyMgr_ ? "zwlr_screencopy_manager_v1 not advertised" : "wl_shm missing");
-    return;
-  }
-  std::vector<std::unique_ptr<CaptureJob>> jobs;
+  std::vector<std::pair<uint32_t, wl_output *>> targets;
+  targets.reserve(outputs_.size());
   for (auto &o : outputs_) {
-    if (!o || !o->wl)
-      continue;
-    auto job = std::make_unique<CaptureJob>();
-    job->shm = shm_;
-    job->output = o.get();
-    job->frame = zwlr_screencopy_manager_v1_capture_output(screencopyMgr_, 0, o->wl);
-    if (!job->frame) {
-      LLOG("screencopy: capture_output failed for output %u", o->name);
-      continue;
-    }
-    zwlr_screencopy_frame_v1_add_listener(job->frame, &screencopyFrameL, job.get());
-    jobs.push_back(std::move(job));
+    if (o && o->wl)
+      targets.emplace_back(o->name, o->wl);
   }
-  if (jobs.empty()) {
-    LLOG("screencopy: no outputs captured; using wallpaper fallback");
-    return;
-  }
-
-  auto allDone = [&]() {
-    for (const auto &j : jobs)
-      if (!j->ready && !j->failed)
-        return false;
-    return true;
-  };
-  const double deadline = nowSeconds() + 0.5;
-  wl_display_flush(dpy_);
-  while (!allDone()) {
-    double rem = deadline - nowSeconds();
-    if (rem <= 0.0) {
-      LLOG("screencopy: timed out waiting for frame copy");
-      break;
-    }
-    bool prepared = false;
-    for (;;) {
-      if (wl_display_prepare_read(dpy_) == 0) {
-        prepared = true;
+  auto frames = captureDesktopOutputs(dpy_, shm_, screencopyMgr_, targets);
+  for (auto &fr : frames) {
+    for (auto &o : outputs_) {
+      if (o && o->name == fr.outputName) {
+        renderer_.setDesktopCapture(o->gl, std::move(fr.rgba), fr.width, fr.height);
         break;
       }
-      if (wl_display_dispatch_pending(dpy_) < 0)
-        break;
-      if (allDone())
-        break;
-    }
-    if (allDone())
-      break;
-    if (!prepared) {
-      LLOG("screencopy: failed to prepare display read");
-      break;
-    }
-    if (wl_display_flush(dpy_) < 0 && errno != EAGAIN) {
-      wl_display_cancel_read(dpy_);
-      LLOG("screencopy: wl_display_flush failed");
-      break;
-    }
-    pollfd p{wl_display_get_fd(dpy_), POLLIN, 0};
-    int timeoutMs = std::max(1, int(std::ceil(rem * 1000.0)));
-    int rc = 0;
-    do {
-      rc = poll(&p, 1, timeoutMs);
-    } while (rc < 0 && errno == EINTR);
-    if (rc > 0 && (p.revents & POLLIN)) {
-      if (wl_display_read_events(dpy_) < 0) {
-        LLOG("screencopy: wl_display_read_events failed");
-        break;
-      }
-      if (wl_display_dispatch_pending(dpy_) < 0)
-        break;
-    } else {
-      wl_display_cancel_read(dpy_);
-      if (rc == 0)
-        LLOG("screencopy: timed out waiting for frame copy");
-      else
-        LLOG("screencopy: Wayland socket error while capturing");
-      break;
     }
   }
-
-  int captured = 0;
-  for (auto &jw : jobs) {
-    CaptureJob &job = *jw;
-    if (job.ready && !job.failed) {
-      std::vector<uint8_t> rgba;
-      if (convertCaptureToRgba(job, rgba) && job.output) {
-        renderer_.setDesktopCapture(job.output->gl, std::move(rgba), int(job.width),
-                                    int(job.height));
-        ++captured;
-        LLOG("screencopy: captured output %u (%ux%u fmt=0x%x%s)", job.output->name, job.width,
-             job.height, job.format, job.yInvert ? ", y_invert" : "");
-      } else {
-        LLOG("screencopy: frame conversion failed for output %u",
-             job.output ? job.output->name : 0u);
-      }
-    } else {
-      LLOG("screencopy: capture failed for output %u", job.output ? job.output->name : 0u);
-    }
-    freeCaptureJob(job);
-  }
-  LLOG("screencopy: %d/%zu output frame(s) ready", captured, jobs.size());
 }
 
 void App::startWallpaperDecode() {
   stopWallpaperThread();
-  wallPixels_.clear();
-  wallW_ = wallH_ = 0;
+  {
+    std::lock_guard<std::mutex> g(wallMu_);
+    wallPixels_.clear();
+    wallW_ = wallH_ = 0;
+  }
   if (cfg_.wallpaperPath.empty()) {
     renderer_.setWallpaper({}, 0, 0);
     return;
@@ -931,12 +734,16 @@ void App::startWallpaperDecode() {
     renderer_.setWallpaper({}, 0, 0);
     return;
   }
+  // Prime GdkPixbuf loader list on main thread before spawning worker thread.
+  if (GSList *fmts = gdk_pixbuf_get_formats())
+    g_slist_free(fmts);
   wallFd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (wallFd_ < 0)
     return;
   wallDecodePending_ = true;
   std::string path = cfg_.wallpaperPath;
-  wallThread_ = std::thread([this, path] {
+  const int notifyFd = wallFd_;
+  wallThread_ = std::thread([this, path, notifyFd] {
     constexpr int kMaxSrcDim = 16384;
     constexpr int kMaxDim = 3840;
     int fw = 0, fh = 0;
@@ -949,6 +756,8 @@ void App::startWallpaperDecode() {
       else
         pb = gdk_pixbuf_new_from_file(path.c_str(), &err);
     }
+    std::vector<uint8_t> decoded;
+    int dw = 0, dh = 0;
     if (!pb) {
       LLOG("wallpaper decode failed: %s (%s)", path.c_str(), err ? err->message : "unreadable");
     } else {
@@ -956,11 +765,11 @@ void App::startWallpaperDecode() {
       int ch = gdk_pixbuf_get_n_channels(pb), rs = gdk_pixbuf_get_rowstride(pb);
       const guchar *px = gdk_pixbuf_get_pixels(pb);
       if (w > 0 && h > 0 && ch >= 1 && px && rs >= w * ch) {
-        wallPixels_.resize(size_t(w) * size_t(h) * 4);
+        decoded.resize(size_t(w) * size_t(h) * 4);
         for (int y = 0; y < h; ++y) {
           for (int x = 0; x < w; ++x) {
             const guchar *s = px + size_t(y) * rs + size_t(x) * ch;
-            uint8_t *d = &wallPixels_[(size_t(y) * w + x) * 4];
+            uint8_t *d = &decoded[(size_t(y) * w + x) * 4];
             if (ch == 1 || ch == 2) {
               d[0] = d[1] = d[2] = s[0];
             } else {
@@ -971,15 +780,21 @@ void App::startWallpaperDecode() {
             d[3] = 255;
           }
         }
-        wallW_ = w;
-        wallH_ = h;
+        dw = w;
+        dh = h;
       }
       g_object_unref(pb);
     }
     if (err)
       g_error_free(err);
+    {
+      std::lock_guard<std::mutex> g(wallMu_);
+      wallPixels_ = std::move(decoded);
+      wallW_ = dw;
+      wallH_ = dh;
+    }
     uint64_t one = 1;
-    if (write(wallFd_, &one, sizeof one) < 0) {
+    if (write(notifyFd, &one, sizeof one) < 0) {
     }
   });
 }
@@ -1432,7 +1247,20 @@ bool App::refreshBattery(bool force) {
          prevLow != batteryLow_ || prevPct != batteryPercent_;
 }
 
-void App::refreshNotifications() {
+void App::updateNotificationAges() {
+  if (notifications_.empty())
+    return;
+  int64_t wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count();
+  if (wallMs / 60000 != notifNowWallMs_ / 60000) {
+    for (auto &g : notifications_)
+      g.ageLabel = relativeAgeLabel(g.latestMs, wallMs);
+    notifNowWallMs_ = wallMs;
+  }
+}
+
+void App::refreshNotifications(bool force) {
   if (!cfg_.showNotifications) {
     if (!notifications_.empty()) {
       notifications_.clear();
@@ -1440,10 +1268,9 @@ void App::refreshNotifications() {
     }
     return;
   }
-  double now = nowSeconds();
-  if (lastNotifCheck_ >= 0.0 && now - lastNotifCheck_ < 1.0)
+  if (!force)
     return;
-  lastNotifCheck_ = now;
+  lastNotifCheck_ = nowSeconds();
   int64_t wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::system_clock::now().time_since_epoch())
                        .count();
@@ -1464,11 +1291,6 @@ void App::refreshNotifications() {
   if (stamp != notifStamp_) {
     notifStamp_ = stamp;
     notifications_ = loadNotificationGroups(path, wallMs, cfg_.notificationMaxAgeSec);
-    changed = true;
-  }
-  if (!notifications_.empty() && wallMs / 60000 != notifNowWallMs_ / 60000) {
-    for (auto &g : notifications_)
-      g.ageLabel = relativeAgeLabel(g.latestMs, wallMs);
     changed = true;
   }
   notifNowWallMs_ = wallMs;
@@ -1628,7 +1450,7 @@ int App::nextTimeoutMs() {
     consider(unlockStartedAt_ + 1.5);
   if (cursorHideAt_ >= 0.0)
     consider(cursorHideAt_);
-  if (lastBatteryCheck_ >= 0.0)
+  if (batteryAvailable_ && lastBatteryCheck_ >= 0.0)
     consider(lastBatteryCheck_ + 30.0);
 
   timespec rt{};
@@ -1646,8 +1468,6 @@ int App::nextTimeoutMs() {
       consider(now + (60.0 - double(t % 60)) + 0.02);
   }
 
-  if (cfg_.showNotifications)
-    consider(std::max(0.0, lastNotifCheck_) + 1.0);
   if (best < 0.0)
     return -1;
   return std::clamp(int(std::ceil((best - now) * 1000.0)), 0, 60000);
@@ -1931,23 +1751,11 @@ int App::run() {
   repeatFd_ = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
   cursor_.setDisplayObjects(compositor_, shm_);
   refreshBattery(true);
-  refreshNotifications();
+  refreshNotifications(true);
   refreshXkbState();
   // Notify logical-bar / logical-dock to slide out before grabbing desktop
   // and committing ext_session_lock_v1. Overlaps wallpaper decoding.
-  panelHandoff_.hideAndWait(dpy_, wallFd_, [&]() {
-    if (wallFd_ >= 0) {
-      uint64_t n = 0;
-      if (read(wallFd_, &n, sizeof n) < 0) {
-      }
-    }
-    stopWallpaperThread();
-    if (wallW_ > 0 && wallH_ > 0)
-      renderer_.setWallpaper(std::move(wallPixels_), wallW_, wallH_);
-    else
-      renderer_.setWallpaper({}, 0, 0);
-    wallW_ = wallH_ = 0;
-  });
+  panelHandoff_.hideAndWait(dpy_, wallFd_, [this]() { harvestWallpaper(); });
   // Ensure wallpaper pixels are decoded before locking/frame 0 so the dark
   // fallback gradient never flashes while waiting for image loading.
   waitForWallpaperPreload();
@@ -2083,21 +1891,15 @@ int App::run() {
     if (idxIno >= 0 && r > 0 && (fds[idxIno].revents & POLLIN))
       handleInotify();
     if (idxWall >= 0 && r > 0 && (fds[idxWall].revents & POLLIN)) {
-      uint64_t n = 0;
-      if (read(wallFd_, &n, sizeof n) > 0) {
-        stopWallpaperThread();
-        if (wallW_ > 0 && wallH_ > 0)
-          renderer_.setWallpaper(std::move(wallPixels_), wallW_, wallH_);
-        wakeAll();
-      }
+      harvestWallpaper();
+      wakeAll();
     }
 
     double now = nowSeconds();
     if (cursorHideAt_ >= 0.0 && now >= cursorHideAt_)
       hideCursor();
-    if (refreshBattery(false))
+    if (batteryAvailable_ && refreshBattery(false))
       wakeAll();
-    refreshNotifications();
     if (scene_->nextDeadline() >= 0.0 && scene_->nextDeadline() <= now)
       wakeAll();
     if (unlockStartedAt_ >= 0.0 && now > unlockStartedAt_ + 1.5)
@@ -2108,6 +1910,7 @@ int App::run() {
     localtime_r(&t, &lt);
     if ((lastMinute_ >= 0 && lt.tm_min != lastMinute_) ||
         (cfg_.secondPrecision && lastSecond_ >= 0 && lt.tm_sec != lastSecond_)) {
+      updateNotificationAges();
       wakeAll();
     }
   }

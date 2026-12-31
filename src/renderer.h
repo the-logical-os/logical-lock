@@ -147,8 +147,6 @@ private:
   void updateSymbol(TextTex &t, const std::string &ligature, double px, bool filled);
   void updateIcon(IconTex &t, const std::string &spec, int px);
 
-  void drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
-                 float scale, float u, const LockLayout &L);
   void drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
                         int H, float scale, float u, const Box &box, float alpha, float subGap,
                         float dateGap);
