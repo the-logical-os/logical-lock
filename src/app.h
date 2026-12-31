@@ -14,6 +14,7 @@
 #include "layout.h"
 #include "notifications.h"
 #include "pam_auth.h"
+#include "panel_handoff.h"
 #include "password_buf.h"
 #include "renderer.h"
 #include "scene.h"
@@ -169,6 +170,7 @@ private:
   Palette pal_;
   Renderer renderer_;
   std::unique_ptr<Scene> scene_;
+  PanelHandoff panelHandoff_;
   PamAuth pam_;
   PasswordBuffer pw_;
   bool cancelPendingAuth_ = false;
