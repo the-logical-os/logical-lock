@@ -205,7 +205,7 @@ private:
   float enterTimeline() const;
   float exitTimeline() const;
   void markDying(PasswordCharSlot &slot);
-  void clearSlots(float duration = 0.120f);
+  void clearSlots();
   void updateRowLayout();
   void syncToggleTweens();
   void stepAll(float dt);

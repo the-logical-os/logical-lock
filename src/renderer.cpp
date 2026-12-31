@@ -707,8 +707,11 @@ EGLSurface Renderer::createSurface(wl_egl_window *win) {
   return eglCreateWindowSurface(dpy_, cfg_, reinterpret_cast<EGLNativeWindowType>(win), nullptr);
 }
 void Renderer::destroySurface(EGLSurface s) {
-  if (s != EGL_NO_SURFACE && dpy_ != EGL_NO_DISPLAY)
+  if (s != EGL_NO_SURFACE && dpy_ != EGL_NO_DISPLAY) {
+    if (eglGetCurrentSurface(EGL_DRAW) == s || eglGetCurrentSurface(EGL_READ) == s)
+      eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroySurface(dpy_, s);
+  }
 }
 bool Renderer::makeCurrent(EGLSurface s) {
   if (dpy_ == EGL_NO_DISPLAY || ctx_ == EGL_NO_CONTEXT)
@@ -1346,28 +1349,6 @@ void Renderer::render(OutputGL &out, int W, int H, float scale, const FrameInfo 
   glDisable(GL_BLEND);
 }
 
-void Renderer::drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
-                         int H, float scale, float u, const LockLayout &L) {
-  const Scene &S = *fi.scene;
-  const LockConfig &cfg = *fi.cfg;
-  const float alpha = S.clockAlpha();
-  if (alpha <= 0.002f)
-    return;
-
-  const ClockPresetSpec &preset = digitalClockPresetById(cfg.digital.preset);
-  drawDigitalClock(out, fi, ac, W, H, scale, u, L.clock.clockBox, alpha, 10.f * u,
-                   preset.dateGapPx * kDigitalClockSizeMultiplier * u);
-
-  if (cfg.quoteEnable && !cfg.quoteText.empty() && L.clock.quoteBox.valid()) {
-    const Box &qb = L.clock.quoteBox;
-    const float qy = qb.cy() + S.clockOffsetY() * u;
-    Xform xf{qb.cx(), qy, 1.f, 0.f};
-    blitTextRaised(pText_, out.quoteText, qb.cx() - float(out.quoteText.w) * 0.5f,
-                   qy - float(out.quoteText.h) * 0.5f, xf, ac.colOnLayer0, ac.colShadow,
-                   alpha, u, W, H);
-  }
-}
-
 void Renderer::drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac,
                                 int W, int H, float scale, float u, const Box &box, float alpha,
                                 float subGap, float dateGap) {
@@ -1662,8 +1643,8 @@ void Renderer::drawPasswordChars(OutputGL &out, const FrameInfo &fi, const Appea
   int n = 0;
   for (size_t i = start; i < total && n < kMaxShapeInstances; ++i, ++n) {
     const PasswordCharSlot &sl = slots[i];
-    const float scale = std::max(sl.scale(), 0.f);
-    const float hs = dotDiameter * 0.5f * scale;
+    const float slotScale = std::max(sl.scale(), 0.f);
+    const float hs = dotDiameter * 0.5f * slotScale;
     ua[n * 4 + 0] = groupStart + float(sl.pos) * charSize + charSize * 0.5f;
     ua[n * 4 + 1] = bh * 0.5f;
     ua[n * 4 + 2] = hs;
