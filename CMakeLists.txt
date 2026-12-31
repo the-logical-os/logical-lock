@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(logical-lock VERSION 1.0.0 LANGUAGES C CXX)
+project(logical-lock VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,17 @@ else()
     endif()
 endif()
 
+option(LOGICAL_USE_INSTALLED_DEPS "Prefer installed logical-* packages over sibling source trees" OFF)
+if(NOT TARGET logical-toolkit::core)
+    if(NOT LOGICAL_USE_INSTALLED_DEPS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../logical-toolkit/CMakeLists.txt")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../logical-toolkit"
+                         "${CMAKE_CURRENT_BINARY_DIR}/_deps/logical-toolkit"
+                         EXCLUDE_FROM_ALL)
+    else()
+        find_package(logical-toolkit 3 CONFIG REQUIRED)
+    endif()
+endif()
+
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 
@@ -63,9 +74,12 @@ add_custom_command(
     DEPENDS "${LOCK_XML}"
     COMMENT "Generating ext-session-lock-v1 bindings")
 
-set(SCREENCOPY_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-screencopy-unstable-v1.xml")
+set(SCREENCOPY_XML "${LOGICAL_TOOLKIT_PROTOCOLS_DIR}/wlr-screencopy-unstable-v1.xml")
 if(NOT EXISTS "${SCREENCOPY_XML}")
-    message(FATAL_ERROR "vendored protocols/wlr-screencopy-unstable-v1.xml missing")
+    set(SCREENCOPY_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-screencopy-unstable-v1.xml")
+endif()
+if(NOT EXISTS "${SCREENCOPY_XML}")
+    message(FATAL_ERROR "wlr-screencopy-unstable-v1.xml missing")
 endif()
 add_custom_command(
     OUTPUT "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
@@ -158,18 +172,24 @@ install(FILES data/pam.d/logical-lock
         DESTINATION /etc/pam.d)
 
 if(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN)
-    find_package(logical-settings CONFIG REQUIRED)
-    find_package(logical-ui 1 REQUIRED)
+    set(LSET_PLUGIN_INCLUDE "")
+    if(NOT LOGICAL_USE_INSTALLED_DEPS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../logical-settings/include/logical-settings/PluginAPI.hpp")
+        set(LSET_PLUGIN_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../logical-settings/include")
+    else()
+        find_package(logical-settings CONFIG REQUIRED)
+    endif()
     add_library(logical-lock-clock-picker SHARED src/settings_clock_picker.cpp)
     set_target_properties(logical-lock-clock-picker PROPERTIES PREFIX "")
-    target_include_directories(logical-lock-clock-picker PRIVATE src)
+    target_include_directories(logical-lock-clock-picker PRIVATE src ${LSET_PLUGIN_INCLUDE})
     target_compile_options(logical-lock-clock-picker PRIVATE ${WARN})
     target_link_libraries(logical-lock-clock-picker PRIVATE
         logical_lock_core
-        logical-settings::plugin-api
-        logical-ui::logical-ui
+        logical-toolkit::ui
         PkgConfig::CAIRO
         PkgConfig::PANGOCAIRO)
+    if(NOT LSET_PLUGIN_INCLUDE AND TARGET logical-settings::plugin-api)
+        target_link_libraries(logical-lock-clock-picker PRIVATE logical-settings::plugin-api)
+    endif()
     install(TARGETS logical-lock-clock-picker
             LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/logical-settings/plugins")
 endif()
@@ -180,15 +200,38 @@ if(BUILD_TESTING)
     target_link_libraries(test_core PRIVATE logical_lock_core)
     add_test(NAME test_core COMMAND test_core)
 
+    add_executable(test_render_snapshot
+        tests/test_render_snapshot.cpp
+        src/gl_util.cpp
+        src/text_raster.cpp
+        src/icon_raster.cpp
+        src/renderer.cpp)
+    target_include_directories(test_render_snapshot PRIVATE src)
+    target_compile_definitions(test_render_snapshot PRIVATE
+        LOGICAL_LOCK_SNAPSHOT_DIR="${CMAKE_CURRENT_BINARY_DIR}/snapshots")
+    target_compile_options(test_render_snapshot PRIVATE ${WARN})
+    target_link_libraries(test_render_snapshot PRIVATE
+        logical_lock_core
+        PkgConfig::WAYLAND_EGL
+        PkgConfig::EGL
+        PkgConfig::GLES
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO
+        PkgConfig::GDK_PIXBUF
+        PkgConfig::LIBRSVG)
+    add_test(NAME test_render_snapshot COMMAND test_render_snapshot)
+
     if(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN)
         add_executable(test_clock_picker tests/test_clock_picker.cpp)
-        target_include_directories(test_clock_picker PRIVATE src)
+        target_include_directories(test_clock_picker PRIVATE src ${LSET_PLUGIN_INCLUDE})
         target_compile_options(test_clock_picker PRIVATE ${WARN})
         target_link_libraries(test_clock_picker PRIVATE
-            logical-settings::plugin-api
-            logical-ui::logical-ui
+            logical-toolkit::ui
             PkgConfig::CAIRO
             ${CMAKE_DL_LIBS})
+        if(NOT LSET_PLUGIN_INCLUDE AND TARGET logical-settings::plugin-api)
+            target_link_libraries(test_clock_picker PRIVATE logical-settings::plugin-api)
+        endif()
         add_dependencies(test_clock_picker logical-lock-clock-picker)
         add_test(NAME test_clock_picker
                  COMMAND test_clock_picker "$<TARGET_FILE:logical-lock-clock-picker>")

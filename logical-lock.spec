@@ -1,5 +1,5 @@
 Name:           logical-lock
-Version:        1.0.3
+Version:        2.99.0
 # ALWAYS change this index after rebuilding
 Release:        1%{?dist}
 Summary:        Material 3 Expressive GPU session locker for Wayland (ext-session-lock-v1)
@@ -26,7 +26,6 @@ BuildRequires:  pkgconfig(pangocairo)
 BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
 BuildRequires:  pkgconfig(librsvg-2.0)
 BuildRequires:  logical-settings-devel
-BuildRequires:  logical-ui-devel
 
 Requires:       pam
 Requires:       font(googlesansflex)
@@ -52,12 +51,10 @@ thread, and integrates with logical-settings via a Lockscreen page.
 
 %files
 %license LICENSE
-%doc README.md
 %{_bindir}/%{name}
 %config(noreplace) %{_sysconfdir}/pam.d/%{name}
 %{_sysconfdir}/logical-settings.d/40-logical-lock.json
 %{_libdir}/logical-settings/plugins/logical-lock-clock-picker.so
 
 %changelog
-* Sun Dec 27 2026 fb24m <hello@fb24m.ru> - 1.0.0-1
-- Initial release of logical-lock
+* Tue Dec 29 2026 fb24m - 3.0.0-1
