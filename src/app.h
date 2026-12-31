@@ -14,6 +14,7 @@
 #include "config.h"
 #include "cursor_manager.h"
 #include "layout.h"
+#include "lock_handoff.h"
 #include "notifications.h"
 #include "pam_auth.h"
 #include "panel_handoff.h"
@@ -24,6 +25,8 @@
 struct ext_session_lock_manager_v1;
 struct ext_session_lock_v1;
 struct ext_session_lock_surface_v1;
+struct zwlr_layer_shell_v1;
+struct zwlr_layer_surface_v1;
 struct zwlr_screencopy_manager_v1;
 struct wp_viewporter;
 struct wp_viewport;
@@ -34,16 +37,14 @@ namespace llock {
 
 class App;
 
-struct Output {
-  App *app = nullptr;
-  wl_output *wl = nullptr;
-  uint32_t name = 0;
-  std::string connectorName;
-  int intScale = 1;
-  float scale = 1.f;
-  bool hasFracScale = false;
+struct Output;
+
+struct SurfaceSlot {
+  Output *owner = nullptr;
+  bool isLock = false;
   wl_surface *surface = nullptr;
   ext_session_lock_surface_v1 *lockSurface = nullptr;
+  zwlr_layer_surface_v1 *layerSurface = nullptr;
 #ifdef HAVE_FRACTIONAL_SCALE
   wp_viewport *viewport = nullptr;
   wp_fractional_scale_v1 *fracScale = nullptr;
@@ -52,8 +53,21 @@ struct Output {
   EGLSurface egl = EGL_NO_SURFACE;
   int w = 0, h = 0; // logical size from configure
   bool configured = false;
+  bool firstFrameCommitted = false;
   wl_callback *frameCb = nullptr;
   bool wantDraw = false;
+};
+
+struct Output {
+  App *app = nullptr;
+  wl_output *wl = nullptr;
+  uint32_t name = 0;
+  std::string connectorName;
+  int intScale = 1;
+  float scale = 1.f;
+  bool hasFracScale = false;
+  SurfaceSlot top;
+  SurfaceSlot lock;
   OutputGL gl;
   LockLayout layout;
 };
@@ -74,13 +88,16 @@ public:
   void onLocked();
   void onFinished();
   void onConfigure(Output *o, uint32_t serial, uint32_t w, uint32_t h);
-  void onFrame(Output *o, wl_callback *cb);
+  void onLayerConfigure(Output *o, uint32_t serial, uint32_t w, uint32_t h);
+  void onLayerClosed(Output *o);
+  void onSlotFrame(Output *o, SurfaceSlot &slot, wl_callback *cb);
   void onSeatCaps(wl_seat *seat, uint32_t caps);
   void onKeymap(uint32_t fmt, int fd, uint32_t size);
   void onKey(uint32_t key, uint32_t state);
   void onModifiers(uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp);
   void onRepeatInfo(int32_t rate, int32_t delay);
-  void onKeyboardLeave();
+  void onKeyboardEnter(wl_surface *surf, wl_array *keys);
+  void onKeyboardLeave(wl_surface *surf);
   void onOutputScale(Output *o, int32_t scale);
   void onOutputName(Output *o, const char *name);
   void onPreferredScale(Output *o, uint32_t scale120);
@@ -91,8 +108,20 @@ public:
 
 private:
   void createLockSurface(Output *o);
+  bool createTopSurface(Output *o, bool forUnlock);
+  void destroySurfaceSlot(SurfaceSlot &slot);
+  void destroyAllTopSurfaces();
+  void destroyAllLockSurfaces();
   void destroyOutput(Output *o);
-  void applyOutputGeometry(Output *o);
+  bool applySlotGeometry(Output *o, SurfaceSlot &slot);
+  void beginSessionLockHandoff(const char *reason);
+  void maybeCompleteLockHandoff();
+  void beginUnlockFlow();
+  void maybeCompleteUnlockPrepare();
+  void activatePostUnlockTop();
+  void fallbackUnlockPrepareToDirect(const char *reason);
+  void finishPostUnlockTop();
+  void runPostUnlockActions();
   void setupSignals();
   void setupInotify();
   void syncNotifWatch();
@@ -104,8 +133,8 @@ private:
   void collectWindowGeometries();
   void captureDesktops();
   void wakeAll();
-  void requestDraw(Output *o);
-  void draw(Output *o);
+  void requestDrawSlot(Output *o, SurfaceSlot &slot);
+  void drawSlot(Output *o, SurfaceSlot &slot, bool isLockSlot);
   void advanceScene();
   void handleKeySym(uint32_t code, bool repeat);
   void wipePassword();
@@ -133,6 +162,7 @@ private:
   wl_pointer *ptr_ = nullptr;
   ext_session_lock_manager_v1 *lockMgr_ = nullptr;
   ext_session_lock_v1 *lock_ = nullptr;
+  zwlr_layer_shell_v1 *layerShell_ = nullptr;
   zwlr_screencopy_manager_v1 *screencopyMgr_ = nullptr;
 #ifdef HAVE_FRACTIONAL_SCALE
   wp_viewporter *viewporter_ = nullptr;
@@ -144,6 +174,8 @@ private:
   CursorManager cursor_;
   uint32_t pointerEnterSerial_ = 0;
   Output *pointerOutput_ = nullptr;
+  wl_surface *pointerSurface_ = nullptr;
+  wl_surface *focusedKbdSurface_ = nullptr;
   DockHit hovered_ = DockHit::None;
   DockHit pressed_ = DockHit::None;
   double pointerX_ = 0.0, pointerY_ = 0.0;
@@ -176,6 +208,7 @@ private:
   Palette pal_;
   Renderer renderer_;
   std::unique_ptr<Scene> scene_;
+  LockHandoffState handoff_;
   PanelHandoff panelHandoff_;
   PamAuth pam_;
   PasswordBuffer pw_;

@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
-#include <cstdio>
 
 namespace llock {
 
@@ -68,9 +67,11 @@ bool PanelHandoff::ensureBus() {
   return true;
 }
 
-void PanelHandoff::sendSetHiddenBatch(bool hidden, int waitRepliesMs, int *outAccepted,
-                                      int wallFd, bool *wallDone,
+void PanelHandoff::sendSetHiddenBatch(bool hidden, int waitRepliesMs, int *outSent,
+                                      int *outAccepted, int wallFd, bool *wallDone,
                                       const std::function<void()> *onWallReady) {
+  if (outSent)
+    *outSent = 0;
   if (outAccepted)
     *outAccepted = 0;
   if (!ensureBus())
@@ -94,6 +95,8 @@ void PanelHandoff::sendSetHiddenBatch(bool hidden, int waitRepliesMs, int *outAc
     sd_bus_message_unref(msg);
   }
 
+  if (outSent)
+    *outSent = sent;
   if (sent == 0)
     return;
   sd_bus_flush(bus_);
@@ -153,49 +156,49 @@ void PanelHandoff::sendSetHiddenBatch(bool hidden, int waitRepliesMs, int *outAc
     *outAccepted = state.accepted;
 }
 
-void PanelHandoff::hideAndWait(wl_display *dpy, int wallFd,
-                               const std::function<void()> &onWallReady) {
-  const int64_t startMs = monotonicMs();
+bool PanelHandoff::hideAsync(wl_display *dpy, int wallFd,
+                             const std::function<void()> &onWallReady) {
   if (dpy)
     wl_display_flush(dpy);
 
+  int sent = 0;
   int accepted = 0;
   bool wallDone = false;
-  hiddenActive_ = true;
-  sendSetHiddenBatch(true, kReplyBudgetMs, &accepted, wallFd, &wallDone, &onWallReady);
+  sendSetHiddenBatch(true, kProbeBudgetMs, &sent, &accepted, wallFd, &wallDone, &onWallReady);
+  sentHide_ = (sent > 0);
+  acceptedAny_ = (accepted > 0);
+  return acceptedAny_;
+}
 
-  if (accepted == 0)
+void PanelHandoff::restoreAsync() {
+  if (!sentHide_)
+    return;
+  sentHide_ = false;
+  acceptedAny_ = false;
+  if (!ensureBus())
     return;
 
-  const int64_t targetMs = startMs + kHandoffDelayMs;
-  while (true) {
-    int64_t rem = targetMs - monotonicMs();
-    if (rem <= 0)
-      break;
-    if (wallFd >= 0 && !wallDone && onWallReady) {
-      pollfd p{wallFd, POLLIN, 0};
-      int rc = poll(&p, 1, int(rem));
-      if (rc > 0 && (p.revents & POLLIN)) {
-        wallDone = true;
-        onWallReady();
-      } else if (rc < 0 && errno == EINTR) {
-        continue;
-      }
-    } else {
-      timespec ts{};
-      ts.tv_sec = time_t(rem / 1000);
-      ts.tv_nsec = long((rem % 1000) * 1000000L);
-      nanosleep(&ts, nullptr);
-      break;
+  for (size_t i = 0; i < 2; ++i) {
+    sd_bus_message *msg = nullptr;
+    int r = sd_bus_message_new_method_call(bus_, &msg, kTargets[i].service, kTargets[i].path,
+                                           kTargets[i].iface, "SetExternalHidden");
+    if (r < 0 || !msg)
+      continue;
+    if (sd_bus_message_append(msg, "b", 0) >= 0 &&
+        sd_bus_message_set_expect_reply(msg, 0) >= 0) {
+      sd_bus_send(bus_, msg, nullptr);
     }
+    sd_bus_message_unref(msg);
   }
+  sd_bus_flush(bus_);
 }
 
 void PanelHandoff::restore() {
-  if (!hiddenActive_)
+  if (!sentHide_)
     return;
-  hiddenActive_ = false;
-  sendSetHiddenBatch(false, kReplyBudgetMs, nullptr);
+  sentHide_ = false;
+  acceptedAny_ = false;
+  sendSetHiddenBatch(false, kRestoreBudgetMs, nullptr, nullptr);
 }
 
 } // namespace llock

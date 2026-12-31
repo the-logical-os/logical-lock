@@ -1,5 +1,5 @@
-// Non-blocking fail-safe D-Bus handoff to smoothly hide logical-bar and
-// logical-dock before ext-session-lock-v1 takes over, and restore them on unlock.
+// Non-blocking fail-safe D-Bus handoff to animate logical-bar and logical-dock
+// in parallel with logical-lock's TOP scatter curtain and restore them on unlock.
 #pragma once
 
 #include <cstdint>
@@ -12,33 +12,39 @@ namespace llock {
 
 class PanelHandoff {
 public:
-  static constexpr int kReplyBudgetMs = 60;
-  static constexpr int kHandoffDelayMs = 220;
-  static constexpr uint64_t kCallTimeoutUsec = 150000ULL;
+  static constexpr int kProbeBudgetMs = 30;
+  static constexpr int kRestoreBudgetMs = 30;
+  static constexpr uint64_t kCallTimeoutUsec = 100000ULL;
 
   PanelHandoff() = default;
   ~PanelHandoff();
   PanelHandoff(const PanelHandoff &) = delete;
   PanelHandoff &operator=(const PanelHandoff &) = delete;
 
-  // Sends async SetExternalHidden(true) to org.logical.Bar and org.logical.Dock.
-  // Returns immediately if D-Bus is unavailable or neither service responds;
-  // otherwise waits up to kHandoffDelayMs while optionally harvesting wallFd.
-  void hideAndWait(wl_display *dpy, int wallFd, const std::function<void()> &onWallReady);
+  // Sends async SetExternalHidden(true) to org.logical.Bar and org.logical.Dock
+  // and probes replies for at most kProbeBudgetMs (no 220ms sequential wait).
+  // Returns true iff at least one panel service accepted the call.
+  bool hideAsync(wl_display *dpy, int wallFd = -1,
+                 const std::function<void()> &onWallReady = {});
 
-  // Idempotently sends SetExternalHidden(false) to both services.
+  // Idempotent fire-and-forget SetExternalHidden(false) with zero blocking wait.
+  void restoreAsync();
+
+  // Idempotent SetExternalHidden(false) waiting up to kRestoreBudgetMs for replies.
   void restore();
 
-  bool active() const { return hiddenActive_; }
+  bool acceptedAny() const { return acceptedAny_; }
+  bool active() const { return sentHide_; }
 
 private:
   bool ensureBus();
-  void sendSetHiddenBatch(bool hidden, int waitRepliesMs, int *outAccepted,
+  void sendSetHiddenBatch(bool hidden, int waitRepliesMs, int *outSent, int *outAccepted,
                           int wallFd = -1, bool *wallDone = nullptr,
                           const std::function<void()> *onWallReady = nullptr);
 
   sd_bus *bus_ = nullptr;
-  bool hiddenActive_ = false;
+  bool sentHide_ = false;
+  bool acceptedAny_ = false;
 };
 
 } // namespace llock

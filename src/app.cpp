@@ -29,6 +29,9 @@
 
 #include "ext-session-lock-v1-client-protocol.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
+#define namespace wl_namespace
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#undef namespace
 #ifdef HAVE_FRACTIONAL_SCALE
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -74,9 +77,20 @@ void lsConfigure(void *d, ext_session_lock_surface_v1 *, uint32_t serial, uint32
 }
 const ext_session_lock_surface_v1_listener lsL{lsConfigure};
 
-void frameDone(void *d, wl_callback *cb, uint32_t) {
+void layerConfigure(void *d, zwlr_layer_surface_v1 *, uint32_t serial, uint32_t w, uint32_t h) {
   auto *o = static_cast<Output *>(d);
-  o->app->onFrame(o, cb);
+  o->app->onLayerConfigure(o, serial, w, h);
+}
+void layerClosed(void *d, zwlr_layer_surface_v1 *) {
+  auto *o = static_cast<Output *>(d);
+  o->app->onLayerClosed(o);
+}
+const zwlr_layer_surface_v1_listener layerL{layerConfigure, layerClosed};
+
+void frameDone(void *d, wl_callback *cb, uint32_t) {
+  auto *slot = static_cast<SurfaceSlot *>(d);
+  if (slot && slot->owner && slot->owner->app)
+    slot->owner->app->onSlotFrame(slot->owner, *slot, cb);
 }
 const wl_callback_listener frameL{frameDone};
 
@@ -110,8 +124,12 @@ const wl_seat_listener seatL{seatCaps, seatName};
 void kbKeymap(void *d, wl_keyboard *, uint32_t f, int fd, uint32_t sz) {
   A(d)->onKeymap(f, fd, sz);
 }
-void kbEnter(void *, wl_keyboard *, uint32_t, wl_surface *, wl_array *) {}
-void kbLeave(void *d, wl_keyboard *, uint32_t, wl_surface *) { A(d)->onKeyboardLeave(); }
+void kbEnter(void *d, wl_keyboard *, uint32_t, wl_surface *surf, wl_array *keys) {
+  A(d)->onKeyboardEnter(surf, keys);
+}
+void kbLeave(void *d, wl_keyboard *, uint32_t, wl_surface *surf) {
+  A(d)->onKeyboardLeave(surf);
+}
 void kbKey(void *d, wl_keyboard *, uint32_t, uint32_t, uint32_t key, uint32_t st) {
   A(d)->onKey(key, st);
 }
@@ -235,6 +253,13 @@ App::~App() {
     ext_session_lock_manager_v1_destroy(lockMgr_);
     lockMgr_ = nullptr;
   }
+  if (layerShell_) {
+    if (zwlr_layer_shell_v1_get_version(layerShell_) >= 3)
+      zwlr_layer_shell_v1_destroy(layerShell_);
+    else
+      wl_proxy_destroy(reinterpret_cast<wl_proxy *>(layerShell_));
+    layerShell_ = nullptr;
+  }
   if (screencopyMgr_) {
     zwlr_screencopy_manager_v1_destroy(screencopyMgr_);
     screencopyMgr_ = nullptr;
@@ -316,6 +341,9 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
   } else if (i == ext_session_lock_manager_v1_interface.name && !lockMgr_) {
     lockMgr_ = static_cast<ext_session_lock_manager_v1 *>(
         wl_registry_bind(r, name, &ext_session_lock_manager_v1_interface, 1));
+  } else if (i == zwlr_layer_shell_v1_interface.name && !layerShell_) {
+    layerShell_ = static_cast<zwlr_layer_shell_v1 *>(
+        wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, std::min(ver, 4u)));
   } else if (i == zwlr_screencopy_manager_v1_interface.name && !screencopyMgr_) {
     // Bind v1 so wl_shm buffer events are guaranteed for one-shot capture.
     screencopyMgr_ = static_cast<zwlr_screencopy_manager_v1 *>(
@@ -345,6 +373,18 @@ void App::onGlobal(wl_registry *r, uint32_t name, const char *iface, uint32_t ve
     Output *raw = o.get();
     outputs_.push_back(std::move(o));
     // Never call wl_display_roundtrip inside a registry listener callback.
+    if (handoff_.phase() == LockPhase::PreLockTop) {
+      if (!createTopSurface(raw, /*forUnlock=*/false))
+        beginSessionLockHandoff("hotplug TOP surface creation failed");
+      if (dpy_)
+        wl_display_flush(dpy_);
+    } else if (handoff_.phase() == LockPhase::PostUnlockPrepare) {
+      fallbackUnlockPrepareToDirect("output hotplug during unlock prepare");
+    } else if (handoff_.phase() == LockPhase::PostUnlockTop) {
+      createTopSurface(raw, /*forUnlock=*/true);
+      if (dpy_)
+        wl_display_flush(dpy_);
+    }
     if (lock_) {
       createLockSurface(raw);
       if (dpy_)
@@ -381,46 +421,91 @@ void App::onGlobalRemove(uint32_t name) {
         onPointerLeave(0);
       destroyOutput(it->get());
       outputs_.erase(it);
+      if (handoff_.phase() == LockPhase::HandoffToSessionLock)
+        maybeCompleteLockHandoff();
+      else if (handoff_.phase() == LockPhase::PostUnlockPrepare)
+        maybeCompleteUnlockPrepare();
+      else if (handoff_.phase() == LockPhase::PostUnlockTop && outputs_.empty())
+        finishPostUnlockTop();
       return;
     }
+  }
+}
+
+void App::destroySurfaceSlot(SurfaceSlot &slot) {
+  wl_surface *s = slot.surface;
+  if (s && pointerSurface_ == s)
+    onPointerLeave(0);
+  if (s && focusedKbdSurface_ == s) {
+    focusedKbdSurface_ = nullptr;
+    disarmRepeat();
+    if (scene_)
+      scene_->setCtrlHeld(false);
+  }
+  if (slot.frameCb) {
+    wl_callback_destroy(slot.frameCb);
+    slot.frameCb = nullptr;
+  }
+#ifdef HAVE_FRACTIONAL_SCALE
+  if (slot.fracScale) {
+    wp_fractional_scale_v1_destroy(slot.fracScale);
+    slot.fracScale = nullptr;
+  }
+  if (slot.viewport) {
+    wp_viewport_destroy(slot.viewport);
+    slot.viewport = nullptr;
+  }
+#endif
+  if (slot.egl != EGL_NO_SURFACE) {
+    renderer_.destroySurface(slot.egl);
+    slot.egl = EGL_NO_SURFACE;
+  }
+  if (slot.win) {
+    wl_egl_window_destroy(slot.win);
+    slot.win = nullptr;
+  }
+  if (slot.lockSurface) {
+    ext_session_lock_surface_v1_destroy(slot.lockSurface);
+    slot.lockSurface = nullptr;
+  }
+  if (slot.layerSurface) {
+    zwlr_layer_surface_v1_destroy(slot.layerSurface);
+    slot.layerSurface = nullptr;
+  }
+  if (slot.surface) {
+    wl_surface_destroy(slot.surface);
+    slot.surface = nullptr;
+  }
+  slot.w = slot.h = 0;
+  slot.configured = false;
+  slot.firstFrameCommitted = false;
+  slot.wantDraw = false;
+}
+
+void App::destroyAllTopSurfaces() {
+  for (auto &o : outputs_) {
+    if (o)
+      destroySurfaceSlot(o->top);
+  }
+}
+
+void App::destroyAllLockSurfaces() {
+  for (auto &o : outputs_) {
+    if (o)
+      destroySurfaceSlot(o->lock);
   }
 }
 
 void App::destroyOutput(Output *o) {
   if (!o)
     return;
-  if (o->frameCb) {
-    wl_callback_destroy(o->frameCb);
-    o->frameCb = nullptr;
-  }
-#ifdef HAVE_FRACTIONAL_SCALE
-  if (o->fracScale) {
-    wp_fractional_scale_v1_destroy(o->fracScale);
-    o->fracScale = nullptr;
-  }
-  if (o->viewport) {
-    wp_viewport_destroy(o->viewport);
-    o->viewport = nullptr;
-  }
-#endif
-  if (o->egl != EGL_NO_SURFACE) {
-    if (renderer_.makeCurrent(o->egl))
-      o->gl.destroy();
-    renderer_.destroySurface(o->egl);
-    o->egl = EGL_NO_SURFACE;
-  }
-  if (o->win) {
-    wl_egl_window_destroy(o->win);
-    o->win = nullptr;
-  }
-  if (o->lockSurface) {
-    ext_session_lock_surface_v1_destroy(o->lockSurface);
-    o->lockSurface = nullptr;
-  }
-  if (o->surface) {
-    wl_surface_destroy(o->surface);
-    o->surface = nullptr;
-  }
+  EGLSurface glSurf = (o->lock.egl != EGL_NO_SURFACE) ? o->lock.egl : o->top.egl;
+  if (glSurf != EGL_NO_SURFACE && renderer_.makeCurrent(glSurf))
+    o->gl.destroy();
+  else if (renderer_.makeCurrent(EGL_NO_SURFACE))
+    o->gl.destroy();
+  destroySurfaceSlot(o->top);
+  destroySurfaceSlot(o->lock);
   if (o->wl) {
     if (wl_output_get_version(o->wl) >= 3)
       wl_output_release(o->wl);
@@ -431,61 +516,119 @@ void App::destroyOutput(Output *o) {
 }
 
 void App::createLockSurface(Output *o) {
-  if (!o || o->surface || !lock_ || !compositor_ || !o->wl)
+  if (!o || o->lock.surface || !lock_ || !compositor_ || !o->wl)
     return;
-  o->surface = wl_compositor_create_surface(compositor_);
-  if (!o->surface)
+  o->lock.owner = o;
+  o->lock.isLock = true;
+  o->lock.configured = false;
+  o->lock.firstFrameCommitted = false;
+  o->lock.wantDraw = false;
+  o->lock.surface = wl_compositor_create_surface(compositor_);
+  if (!o->lock.surface)
     return;
 #ifdef HAVE_FRACTIONAL_SCALE
   if (viewporter_ && fracScaleMgr_) {
-    o->viewport = wp_viewporter_get_viewport(viewporter_, o->surface);
-    o->fracScale = wp_fractional_scale_manager_v1_get_fractional_scale(fracScaleMgr_, o->surface);
-    if (o->fracScale)
-      wp_fractional_scale_v1_add_listener(o->fracScale, &fracL, o);
+    o->lock.viewport = wp_viewporter_get_viewport(viewporter_, o->lock.surface);
+    o->lock.fracScale =
+        wp_fractional_scale_manager_v1_get_fractional_scale(fracScaleMgr_, o->lock.surface);
+    if (o->lock.fracScale)
+      wp_fractional_scale_v1_add_listener(o->lock.fracScale, &fracL, o);
   }
 #endif
-  o->lockSurface = ext_session_lock_v1_get_lock_surface(lock_, o->surface, o->wl);
-  if (!o->lockSurface) {
-    destroyOutput(o);
+  o->lock.lockSurface = ext_session_lock_v1_get_lock_surface(lock_, o->lock.surface, o->wl);
+  if (!o->lock.lockSurface) {
+    destroySurfaceSlot(o->lock);
     return;
   }
-  ext_session_lock_surface_v1_add_listener(o->lockSurface, &lsL, o);
+  ext_session_lock_surface_v1_add_listener(o->lock.lockSurface, &lsL, o);
 }
 
-void App::applyOutputGeometry(Output *o) {
-  if (!o || !o->surface || o->w <= 0 || o->h <= 0)
-    return;
-  int bufW = std::max(1, int(std::lround(double(o->w) * double(o->scale))));
-  int bufH = std::max(1, int(std::lround(double(o->h) * double(o->scale))));
+bool App::createTopSurface(Output *o, bool forUnlock) {
+  if (!o || o->top.surface || !layerShell_ || !compositor_ || !o->wl)
+    return false;
+  o->top.owner = o;
+  o->top.isLock = false;
+  o->top.configured = false;
+  o->top.firstFrameCommitted = false;
+  o->top.wantDraw = false;
+  o->top.surface = wl_compositor_create_surface(compositor_);
+  if (!o->top.surface)
+    return false;
 #ifdef HAVE_FRACTIONAL_SCALE
-  if (o->viewport && o->hasFracScale) {
-    wl_surface_set_buffer_scale(o->surface, 1);
-    wp_viewport_set_destination(o->viewport, o->w, o->h);
+  if (viewporter_ && fracScaleMgr_) {
+    o->top.viewport = wp_viewporter_get_viewport(viewporter_, o->top.surface);
+    o->top.fracScale =
+        wp_fractional_scale_manager_v1_get_fractional_scale(fracScaleMgr_, o->top.surface);
+    if (o->top.fracScale)
+      wp_fractional_scale_v1_add_listener(o->top.fracScale, &fracL, o);
+  }
+#endif
+  o->top.layerSurface = zwlr_layer_shell_v1_get_layer_surface(
+      layerShell_, o->top.surface, o->wl, ZWLR_LAYER_SHELL_V1_LAYER_TOP,
+      "logical-lock-transition");
+  if (!o->top.layerSurface) {
+    destroySurfaceSlot(o->top);
+    return false;
+  }
+  zwlr_layer_surface_v1_add_listener(o->top.layerSurface, &layerL, o);
+  zwlr_layer_surface_v1_set_anchor(
+      o->top.layerSurface, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                               ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                               ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                               ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+  zwlr_layer_surface_v1_set_size(o->top.layerSurface, 0, 0);
+  zwlr_layer_surface_v1_set_exclusive_zone(o->top.layerSurface, -1);
+  zwlr_layer_surface_v1_set_keyboard_interactivity(
+      o->top.layerSurface, forUnlock ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE
+                                     : ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+  if (forUnlock) {
+    wl_region *empty = wl_compositor_create_region(compositor_);
+    if (empty) {
+      wl_surface_set_input_region(o->top.surface, empty);
+      wl_region_destroy(empty);
+    }
+  }
+  wl_surface_commit(o->top.surface);
+  return true;
+}
+
+bool App::applySlotGeometry(Output *o, SurfaceSlot &slot) {
+  if (!o || !slot.surface || slot.w <= 0 || slot.h <= 0)
+    return false;
+  int bufW = std::max(1, int(std::lround(double(slot.w) * double(o->scale))));
+  int bufH = std::max(1, int(std::lround(double(slot.h) * double(o->scale))));
+#ifdef HAVE_FRACTIONAL_SCALE
+  if (slot.viewport && o->hasFracScale) {
+    wl_surface_set_buffer_scale(slot.surface, 1);
+    wp_viewport_set_destination(slot.viewport, slot.w, slot.h);
   } else {
-    wl_surface_set_buffer_scale(o->surface, std::max(1, o->intScale));
+    wl_surface_set_buffer_scale(slot.surface, std::max(1, o->intScale));
   }
 #else
-  wl_surface_set_buffer_scale(o->surface, std::max(1, o->intScale));
+  wl_surface_set_buffer_scale(slot.surface, std::max(1, o->intScale));
 #endif
-  if (!o->win) {
-    o->win = wl_egl_window_create(o->surface, bufW, bufH);
-    if (!o->win) {
-      LLOG("wl_egl_window_create failed for output %u", o->name);
-      o->configured = false;
-      return;
+  if (!slot.win) {
+    slot.win = wl_egl_window_create(slot.surface, bufW, bufH);
+    if (!slot.win) {
+      LLOG("wl_egl_window_create failed for output %u (%s)", o->name,
+           slot.isLock ? "lock" : "top");
+      slot.configured = false;
+      return false;
     }
-    o->egl = renderer_.createSurface(o->win);
-    if (o->egl == EGL_NO_SURFACE) {
-      LLOG("eglCreateWindowSurface failed for output %u", o->name);
-      wl_egl_window_destroy(o->win);
-      o->win = nullptr;
-      o->configured = false;
-      return;
+    slot.egl = renderer_.createSurface(slot.win);
+    if (slot.egl == EGL_NO_SURFACE) {
+      LLOG("eglCreateWindowSurface failed for output %u (%s)", o->name,
+           slot.isLock ? "lock" : "top");
+      wl_egl_window_destroy(slot.win);
+      slot.win = nullptr;
+      slot.configured = false;
+      return false;
     }
   } else {
-    wl_egl_window_resize(o->win, bufW, bufH, 0, 0);
+    wl_egl_window_resize(slot.win, bufW, bufH, 0, 0);
   }
-  o->configured = true;
+  slot.configured = true;
+  return true;
 }
 
 void App::onOutputScale(Output *o, int32_t scale) {
@@ -494,10 +637,10 @@ void App::onOutputScale(Output *o, int32_t scale) {
   o->intScale = std::clamp(scale, 1, 4);
   if (!o->hasFracScale) {
     o->scale = float(o->intScale);
-    if (o->configured) {
-      applyOutputGeometry(o);
-      requestDraw(o);
-    }
+    if (o->lock.configured && applySlotGeometry(o, o->lock))
+      requestDrawSlot(o, o->lock);
+    if (o->top.configured && applySlotGeometry(o, o->top))
+      requestDrawSlot(o, o->top);
   }
 }
 
@@ -514,10 +657,10 @@ void App::onPreferredScale(Output *o, uint32_t scale120) {
   if (std::fabs(nextScale - o->scale) < 0.002f)
     return;
   o->scale = nextScale;
-  if (o->configured) {
-    applyOutputGeometry(o);
-    requestDraw(o);
-  }
+  if (o->lock.configured && applySlotGeometry(o, o->lock))
+    requestDrawSlot(o, o->lock);
+  if (o->top.configured && applySlotGeometry(o, o->top))
+    requestDrawSlot(o, o->top);
 }
 
 void App::onLocked() {
@@ -526,29 +669,78 @@ void App::onLocked() {
 }
 
 void App::onFinished() {
-  LLOG("ext_session_lock_v1.finished received (locked=%d authVerified=%d)", locked_,
-       authVerified_);
+  LLOG("ext_session_lock_v1.finished received (locked=%d authVerified=%d phase=%d)", locked_,
+       authVerified_, int(handoff_.phase()));
   finished_ = true;
-  running_ = false;
   if (!authVerified_) {
     LLOG("session lock terminated without verified authentication");
     exitCode_ = 1;
+    running_ = false;
+  } else if (handoff_.phase() != LockPhase::PostUnlockTop) {
+    running_ = false;
   }
 }
 
 void App::onConfigure(Output *o, uint32_t serial, uint32_t w, uint32_t h) {
-  if (!o || !o->lockSurface)
+  if (!o || !o->lock.lockSurface)
     return;
-  ext_session_lock_surface_v1_ack_configure(o->lockSurface, serial);
+  ext_session_lock_surface_v1_ack_configure(o->lock.lockSurface, serial);
   if (w == 0 || h == 0) {
-    o->configured = false;
+    o->lock.configured = false;
     return;
   }
-  o->w = int(std::min<uint32_t>(w, 16384u));
-  o->h = int(std::min<uint32_t>(h, 16384u));
-  LLOG("configure output %u: %dx%d scale %.2f", o->name, o->w, o->h, o->scale);
-  applyOutputGeometry(o);
-  requestDraw(o);
+  o->lock.w = int(std::min<uint32_t>(w, 16384u));
+  o->lock.h = int(std::min<uint32_t>(h, 16384u));
+  LLOG("configure output %u: %dx%d scale %.2f", o->name, o->lock.w, o->lock.h, o->scale);
+  if (applySlotGeometry(o, o->lock))
+    requestDrawSlot(o, o->lock);
+}
+
+void App::onLayerConfigure(Output *o, uint32_t serial, uint32_t w, uint32_t h) {
+  if (!o || !o->top.layerSurface)
+    return;
+  zwlr_layer_surface_v1_ack_configure(o->top.layerSurface, serial);
+  if (w == 0 || h == 0) {
+    o->top.configured = false;
+    if (handoff_.phase() == LockPhase::PreLockTop)
+      beginSessionLockHandoff("invalid zero TOP configure");
+    else if (handoff_.phase() == LockPhase::PostUnlockPrepare)
+      fallbackUnlockPrepareToDirect("invalid zero unlock TOP configure");
+    return;
+  }
+  o->top.w = int(std::min<uint32_t>(w, 16384u));
+  o->top.h = int(std::min<uint32_t>(h, 16384u));
+  LLOG("layer configure output %u: %dx%d scale %.2f", o->name, o->top.w, o->top.h, o->scale);
+  if (!applySlotGeometry(o, o->top)) {
+    if (handoff_.phase() == LockPhase::PreLockTop)
+      beginSessionLockHandoff("TOP EGL surface init failed");
+    else if (handoff_.phase() == LockPhase::PostUnlockPrepare)
+      fallbackUnlockPrepareToDirect("unlock TOP EGL surface init failed");
+    return;
+  }
+  requestDrawSlot(o, o->top);
+}
+
+void App::onLayerClosed(Output *o) {
+  if (!o)
+    return;
+  LLOG("layer surface closed on output %u (phase=%d)", o->name, int(handoff_.phase()));
+  destroySurfaceSlot(o->top);
+  if (handoff_.phase() == LockPhase::PreLockTop) {
+    beginSessionLockHandoff("TOP layer surface closed by compositor");
+  } else if (handoff_.phase() == LockPhase::PostUnlockPrepare) {
+    fallbackUnlockPrepareToDirect("unlock TOP layer surface closed");
+  } else if (handoff_.phase() == LockPhase::PostUnlockTop) {
+    bool anyTop = false;
+    for (const auto &out : outputs_) {
+      if (out && out->top.surface) {
+        anyTop = true;
+        break;
+      }
+    }
+    if (!anyTop)
+      finishPostUnlockTop();
+  }
 }
 
 // ------------------------------------------------------------------ signals & inotify
@@ -900,15 +1092,17 @@ void App::updatePointer(DockHit hit, bool fromMotion) {
 void App::onPointerEnter(uint32_t serial, wl_surface *surf, double sx, double sy) {
   pointerEnterSerial_ = serial;
   pointerOutput_ = nullptr;
+  pointerSurface_ = nullptr;
   for (auto &o : outputs_) {
-    if (o->surface == surf) {
+    if (o->lock.surface == surf || o->top.surface == surf) {
       pointerOutput_ = o.get();
+      pointerSurface_ = surf;
       break;
     }
   }
   pointerX_ = sx;
   pointerY_ = sy;
-  if (pointerOutput_) {
+  if (pointerOutput_ && !authVerified_) {
     DockHit h = pointerOutput_->layout.hit(float(sx * pointerOutput_->scale),
                                            float(sy * pointerOutput_->scale));
     updatePointer(h, false);
@@ -921,6 +1115,7 @@ void App::onPointerLeave(uint32_t serial) {
   (void)serial;
   pointerEnterSerial_ = 0;
   pointerOutput_ = nullptr;
+  pointerSurface_ = nullptr;
   pressed_ = DockHit::None;
   hovered_ = DockHit::None;
   cursor_.resetTracking();
@@ -935,7 +1130,7 @@ void App::onPointerMotion(uint32_t time, double sx, double sy) {
   pointerX_ = sx;
   pointerY_ = sy;
   pointerMoved_ = true;
-  if (!pointerOutput_ || !scene_ || scene_->unlocking())
+  if (authVerified_ || !pointerOutput_ || !scene_ || scene_->unlocking())
     return;
   DockHit h = pointerOutput_->layout.hit(float(sx * pointerOutput_->scale),
                                          float(sy * pointerOutput_->scale));
@@ -961,7 +1156,7 @@ void App::triggerPowerAction(const char *action, bool authenticated) {
 void App::onPointerButton(uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
   (void)serial;
   (void)time;
-  if (button != 0x110 || !pointerOutput_ || !scene_ || scene_->unlocking())
+  if (authVerified_ || button != 0x110 || !pointerOutput_ || !scene_ || scene_->unlocking())
     return;
   float px = float(pointerX_ * pointerOutput_->scale);
   float py = float(pointerY_ * pointerOutput_->scale);
@@ -1101,7 +1296,15 @@ void App::onRepeatInfo(int32_t rate, int32_t delay) {
   repeatDelay_ = std::max(0, delay);
 }
 
-void App::onKeyboardLeave() {
+void App::onKeyboardEnter(wl_surface *surf, wl_array *) {
+  focusedKbdSurface_ = surf;
+  refreshXkbState();
+}
+
+void App::onKeyboardLeave(wl_surface *surf) {
+  if (focusedKbdSurface_ && surf && focusedKbdSurface_ != surf)
+    return;
+  focusedKbdSurface_ = nullptr;
   disarmRepeat();
   if (scene_)
     scene_->setCtrlHeld(false);
@@ -1129,7 +1332,7 @@ void App::disarmRepeat() {
 }
 
 void App::onKey(uint32_t key, uint32_t state) {
-  if (!xkbState_ || !keymap_ || !scene_ || scene_->unlocking())
+  if (authVerified_ || !xkbState_ || !keymap_ || !scene_ || scene_->unlocking())
     return;
   uint32_t code = key + 8;
   if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
@@ -1148,7 +1351,7 @@ void App::onKey(uint32_t key, uint32_t state) {
 void App::wipePassword() { pw_.wipe(); }
 
 void App::submitPassword() {
-  if (pw_.empty() || pam_.busy() || !scene_ || scene_->unlocking())
+  if (authVerified_ || pw_.empty() || pam_.busy() || !scene_ || scene_->unlocking())
     return;
   bool ctrl = xkbState_ &&
               xkb_state_mod_name_is_active(xkbState_, XKB_MOD_NAME_CTRL,
@@ -1394,33 +1597,39 @@ void App::advanceScene() {
     wipePassword();
 }
 
-void App::requestDraw(Output *o) {
-  if (!o || !o->configured || o->egl == EGL_NO_SURFACE)
+void App::requestDrawSlot(Output *o, SurfaceSlot &slot) {
+  if (!o || !slot.configured || slot.egl == EGL_NO_SURFACE)
     return;
-  if (o->frameCb) {
-    o->wantDraw = true;
+  if (slot.frameCb) {
+    slot.wantDraw = true;
     return;
   }
-  draw(o);
+  drawSlot(o, slot, slot.isLock);
 }
 
 void App::wakeAll() {
   if (scene_)
     scene_->wake(nowSeconds());
-  for (auto &o : outputs_)
-    requestDraw(o.get());
+  for (auto &o : outputs_) {
+    if (!o)
+      continue;
+    if (o->lock.configured)
+      requestDrawSlot(o.get(), o->lock);
+    if (o->top.configured)
+      requestDrawSlot(o.get(), o->top);
+  }
 }
 
-void App::onFrame(Output *o, wl_callback *cb) {
+void App::onSlotFrame(Output *o, SurfaceSlot &slot, wl_callback *cb) {
   wl_callback_destroy(cb);
-  if (o->frameCb == cb)
-    o->frameCb = nullptr;
-  if (o->wantDraw || (scene_ && scene_->active()))
-    draw(o);
+  if (slot.frameCb == cb)
+    slot.frameCb = nullptr;
+  if (slot.wantDraw || (scene_ && scene_->active()))
+    drawSlot(o, slot, slot.isLock);
 }
 
-void App::draw(Output *o) {
-  if (!o || !o->configured || o->w <= 0 || o->h <= 0 || !renderer_.makeCurrent(o->egl))
+void App::drawSlot(Output *o, SurfaceSlot &slot, bool isLockSlot) {
+  if (!o || !slot.configured || slot.w <= 0 || slot.h <= 0 || !renderer_.makeCurrent(slot.egl))
     return;
   std::string err;
   if (!renderer_.ensureReady(err)) {
@@ -1430,45 +1639,195 @@ void App::draw(Output *o) {
     running_ = false;
     return;
   }
-  const int W = std::max(1, int(std::lround(double(o->w) * double(o->scale))));
-  const int H = std::max(1, int(std::lround(double(o->h) * double(o->scale))));
+  const int W = std::max(1, int(std::lround(double(slot.w) * double(o->scale))));
+  const int H = std::max(1, int(std::lround(double(slot.h) * double(o->scale))));
   if (!sceneStarted_) {
     // Preload/upload wallpaper and prepare blur FBOs before frame 0/timer start.
     renderer_.prepareBackground(o->gl, W, H, o->scale, cfg_.blurEnable);
     sceneStarted_ = true;
     scene_->start(nowSeconds());
-  } else {
+  } else if (handoff_.phase() != LockPhase::PostUnlockPrepare) {
     advanceScene();
   }
-  o->wantDraw = false;
+  slot.wantDraw = false;
 
   FrameInfo fi = makeFrameInfo();
   renderer_.render(o->gl, W, H, o->scale, fi);
   o->layout = fi.layout;
 
-  if (scene_->active()) {
-    o->frameCb = wl_surface_frame(o->surface);
-    if (o->frameCb)
-      wl_callback_add_listener(o->frameCb, &frameL, o);
+  if (slot.frameCb) {
+    wl_callback_destroy(slot.frameCb);
+    slot.frameCb = nullptr;
   }
-  renderer_.swap(o->egl);
+  const bool needFrameCb =
+      scene_->active() || (!isLockSlot && handoff_.phase() == LockPhase::PostUnlockPrepare);
+  if (needFrameCb) {
+    slot.frameCb = wl_surface_frame(slot.surface);
+    if (slot.frameCb)
+      wl_callback_add_listener(slot.frameCb, &frameL, &slot);
+  }
+  renderer_.swap(slot.egl);
+  slot.firstFrameCommitted = true;
 
-  if (scene_->unlockFinished())
-    doUnlock();
+  if (isLockSlot && handoff_.phase() == LockPhase::HandoffToSessionLock) {
+    destroySurfaceSlot(o->top);
+    maybeCompleteLockHandoff();
+  } else if (!isLockSlot && handoff_.phase() == LockPhase::PostUnlockPrepare) {
+    maybeCompleteUnlockPrepare();
+  }
+
+  if (scene_->unlockFinished()) {
+    if (handoff_.phase() == LockPhase::PostUnlockTop)
+      finishPostUnlockTop();
+    else if (handoff_.phase() == LockPhase::UnlockingDirect)
+      doUnlock();
+  }
 }
 
-void App::doUnlock() {
-  if (!authVerified_ || !lock_)
+void App::beginSessionLockHandoff(const char *reason) {
+  if (lock_)
     return;
-  LLOG("unlocking (unlock_and_destroy)");
+  LLOG("handoff: acquiring ext_session_lock_v1 (%s)", reason ? reason : "unknown");
+  handoff_.beginSessionLockHandoff(nowSeconds());
+  lock_ = ext_session_lock_manager_v1_lock(lockMgr_);
+  if (!lock_) {
+    LLOG("ext_session_lock_manager_v1_lock failed");
+    destroyAllTopSurfaces();
+    exitCode_ = 1;
+    running_ = false;
+    return;
+  }
+  ext_session_lock_v1_add_listener(lock_, &lockL, this);
+  for (auto &o : outputs_)
+    createLockSurface(o.get());
+  if (dpy_)
+    wl_display_flush(dpy_);
+  maybeCompleteLockHandoff();
+}
+
+void App::maybeCompleteLockHandoff() {
+  if (handoff_.phase() != LockPhase::HandoffToSessionLock)
+    return;
+  for (const auto &o : outputs_) {
+    if (o && !o->lock.firstFrameCommitted)
+      return;
+  }
+  destroyAllTopSurfaces();
+  handoff_.onAllLockSurfacesCommitted();
+  LLOG("handoff: complete (all lock surfaces committed)");
+}
+
+void App::beginUnlockFlow() {
+  if (!authVerified_)
+    return;
+  double now = nowSeconds();
+  LockPhase next = handoff_.onAuthVerified(now, panelHandoff_.acceptedAny(),
+                                           layerShell_ != nullptr, !outputs_.empty(),
+                                           lock_ != nullptr);
+  if (next == LockPhase::PostUnlockTop) {
+    LLOG("unlock: auth verified during PreLockTop; transitioning directly to exit curtain");
+    disarmRepeat();
+    if (dpy_) {
+      for (auto &o : outputs_) {
+        if (o && o->top.layerSurface && o->top.surface) {
+          zwlr_layer_surface_v1_set_keyboard_interactivity(
+              o->top.layerSurface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+          if (compositor_) {
+            wl_region *empty = wl_compositor_create_region(compositor_);
+            if (empty) {
+              wl_surface_set_input_region(o->top.surface, empty);
+              wl_region_destroy(empty);
+            }
+          }
+          wl_surface_commit(o->top.surface);
+        }
+      }
+      wl_display_flush(dpy_);
+    }
+    panelHandoff_.restoreAsync();
+    unlockStartedAt_ = now;
+    scene_->wake(now);
+    scene_->authResult(true, now);
+    wakeAll();
+    return;
+  }
+  if (next == LockPhase::PostUnlockPrepare) {
+    LLOG("unlock: preparing TOP curtain before releasing ext_session_lock_v1");
+    disarmRepeat();
+    bool ok = true;
+    for (auto &o : outputs_) {
+      if (o && !createTopSurface(o.get(), /*forUnlock=*/true)) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) {
+      fallbackUnlockPrepareToDirect("failed to create unlock TOP surface");
+      return;
+    }
+    if (dpy_)
+      wl_display_flush(dpy_);
+    return;
+  }
+  unlockStartedAt_ = now;
+  scene_->wake(now);
+  scene_->authResult(true, now);
+  wakeAll();
+}
+
+void App::maybeCompleteUnlockPrepare() {
+  if (handoff_.phase() != LockPhase::PostUnlockPrepare)
+    return;
+  if (outputs_.empty()) {
+    fallbackUnlockPrepareToDirect("no outputs remaining");
+    return;
+  }
+  for (const auto &o : outputs_) {
+    if (o && !o->top.firstFrameCommitted)
+      return;
+  }
+  activatePostUnlockTop();
+}
+
+void App::activatePostUnlockTop() {
+  if (!authVerified_ || handoff_.phase() != LockPhase::PostUnlockPrepare)
+    return;
+  LLOG("unlock: TOP curtain ready; releasing session lock and restoring panels in parallel");
   disarmRepeat();
   wipePassword();
-  ext_session_lock_v1_unlock_and_destroy(lock_);
-  lock_ = nullptr;
+  if (lock_) {
+    ext_session_lock_v1_unlock_and_destroy(lock_);
+    lock_ = nullptr;
+  }
+  destroyAllLockSurfaces();
   if (dpy_)
-    wl_display_roundtrip(dpy_);
+    wl_display_flush(dpy_);
+  panelHandoff_.restoreAsync();
+  handoff_.onPostUnlockTopActivated();
+  double now = nowSeconds();
+  unlockStartedAt_ = now;
+  scene_->wake(now);
+  scene_->authResult(true, now);
+  wakeAll();
+}
+
+void App::fallbackUnlockPrepareToDirect(const char *reason) {
+  if (handoff_.phase() != LockPhase::PostUnlockPrepare)
+    return;
+  LLOG("unlock: falling back to direct session-lock exit (%s)", reason ? reason : "unknown");
+  destroyAllTopSurfaces();
+  handoff_.fallbackUnlockPrepareToDirect();
+  double now = nowSeconds();
+  unlockStartedAt_ = now;
+  if (scene_) {
+    scene_->wake(now);
+    scene_->authResult(true, now);
+  }
+  wakeAll();
+}
+
+void App::runPostUnlockActions() {
   panelHandoff_.restore();
-  running_ = false;
   if (pendingAction_ == TargetAction::Poweroff)
     triggerPowerAction("poweroff", true);
   else if (pendingAction_ == TargetAction::Reboot)
@@ -1479,6 +1838,41 @@ void App::doUnlock() {
   }
 }
 
+void App::finishPostUnlockTop() {
+  if (!authVerified_)
+    return;
+  LLOG("unlock: exit animation complete; tearing down TOP curtain");
+  disarmRepeat();
+  wipePassword();
+  destroyAllTopSurfaces();
+  if (dpy_)
+    wl_display_flush(dpy_);
+  handoff_.onExitCompleted();
+  running_ = false;
+  runPostUnlockActions();
+}
+
+void App::doUnlock() {
+  if (!authVerified_)
+    return;
+  if (handoff_.phase() == LockPhase::PostUnlockTop) {
+    finishPostUnlockTop();
+    return;
+  }
+  if (!lock_)
+    return;
+  LLOG("unlocking (unlock_and_destroy)");
+  disarmRepeat();
+  wipePassword();
+  ext_session_lock_v1_unlock_and_destroy(lock_);
+  lock_ = nullptr;
+  if (dpy_)
+    wl_display_roundtrip(dpy_);
+  handoff_.onExitCompleted();
+  running_ = false;
+  runPostUnlockActions();
+}
+
 int App::nextTimeoutMs() {
   double now = nowSeconds();
   double best = -1.0;
@@ -1486,6 +1880,7 @@ int App::nextTimeoutMs() {
     if (t >= 0.0 && (best < 0.0 || t < best))
       best = t;
   };
+  consider(handoff_.nextDeadline());
   if (scene_)
     consider(scene_->nextDeadline());
   if (unlockStartedAt_ >= 0.0)
@@ -1716,9 +2111,10 @@ int App::runSelfCheck() {
 #ifdef HAVE_FRACTIONAL_SCALE
       hasFrac = (viewporter_ != nullptr && fracScaleMgr_ != nullptr);
 #endif
-      std::printf("[check] wayland: ok (outputs=%zu, compositor=%d, lock=%d, seat=%d, frac=%d, cursorShape=%d)\n",
-                  outputs_.size(), compositor_ != nullptr, lockMgr_ != nullptr, seat_ != nullptr,
-                  hasFrac ? 1 : 0, cursor_.hasShapeManager() ? 1 : 0);
+      std::printf("[check] wayland: ok (outputs=%zu, compositor=%d, lock=%d, layerShell=%d, seat=%d, frac=%d, cursorShape=%d)\n",
+                  outputs_.size(), compositor_ != nullptr, lockMgr_ != nullptr,
+                  layerShell_ != nullptr, seat_ != nullptr, hasFrac ? 1 : 0,
+                  cursor_.hasShapeManager() ? 1 : 0);
       if (!compositor_ || !lockMgr_)
         ok = false;
       std::string glErr;
@@ -1807,28 +2203,49 @@ int App::run() {
   refreshBattery(true);
   refreshNotifications(true);
   refreshXkbState();
-  // Notify logical-bar / logical-dock to slide out before grabbing desktop
-  // and committing ext_session_lock_v1. Overlaps wallpaper decoding.
-  panelHandoff_.hideAndWait(dpy_, wallFd_, [this]() { harvestWallpaper(); });
-  // Ensure wallpaper pixels are decoded before locking/frame 0 so the dark
-  // fallback gradient never flashes while waiting for image loading.
+  // Ensure wallpaper pixels are decoded before frame 0 so the dark fallback
+  // gradient never flashes while waiting for image loading.
   waitForWallpaperPreload();
   // Collect visible Hyprland window geometry and grab one live-desktop frame per
-  // output right before activating the lock for the enter/exit transitions.
+  // output while panels are still visible (no 220ms sequential pre-wait!).
   collectWindowGeometries();
   captureDesktops();
+  // Send async SetExternalHidden(true) with a short <=30ms acceptance probe.
+  const bool panelsAccepted =
+      panelHandoff_.hideAsync(dpy_, wallFd_, [this]() { harvestWallpaper(); });
 
-  // 5. All critical checks succeeded — acquire session lock now.
-  LLOG("startup: acquiring ext_session_lock_v1");
-  lock_ = ext_session_lock_manager_v1_lock(lockMgr_);
-  if (!lock_) {
-    LLOG("ext_session_lock_manager_v1_lock failed");
-    return 1;
+  // 5. All critical checks succeeded — enter parallel TOP pre-lock curtain or
+  // fast-path directly into ext_session_lock_v1.
+  const LockPhase startPhase =
+      handoff_.enter(nowSeconds(), panelsAccepted, layerShell_ != nullptr, !outputs_.empty());
+  if (startPhase == LockPhase::PreLockTop) {
+    LLOG("startup: starting parallel TOP pre-lock curtain (panels accepted)");
+    bool topOk = true;
+    for (auto &o : outputs_) {
+      if (o && !createTopSurface(o.get(), /*forUnlock=*/false)) {
+        topOk = false;
+        break;
+      }
+    }
+    if (!topOk) {
+      destroyAllTopSurfaces();
+      beginSessionLockHandoff("failed to create pre-lock TOP surface");
+    } else {
+      wl_display_flush(dpy_);
+    }
+  } else {
+    LLOG("startup: fast-path ext_session_lock_v1 (panelsAccepted=%d layerShell=%d outputs=%zu)",
+         panelsAccepted ? 1 : 0, layerShell_ != nullptr ? 1 : 0, outputs_.size());
+    lock_ = ext_session_lock_manager_v1_lock(lockMgr_);
+    if (!lock_) {
+      LLOG("ext_session_lock_manager_v1_lock failed");
+      return 1;
+    }
+    ext_session_lock_v1_add_listener(lock_, &lockL, this);
+    for (auto &o : outputs_)
+      createLockSurface(o.get());
+    wl_display_flush(dpy_);
   }
-  ext_session_lock_v1_add_listener(lock_, &lockL, this);
-  for (auto &o : outputs_)
-    createLockSurface(o.get());
-  wl_display_flush(dpy_);
 
   const char *why = "running_ cleared";
   while (running_) {
@@ -1922,25 +2339,23 @@ int App::run() {
           wipePassword();
           scene_->cancelVerifying(nowSeconds());
           wakeAll();
+        } else if (ok) {
+          authVerified_ = true;
+          wipePassword();
+          beginUnlockFlow();
         } else {
           scene_->wake(nowSeconds());
-          scene_->authResult(ok, nowSeconds());
-          if (ok) {
-            authVerified_ = true;
-            unlockStartedAt_ = nowSeconds();
-            wipePassword();
-          } else {
-            pendingAction_ = TargetAction::Unlock;
-            wipePassword();
-          }
+          scene_->authResult(false, nowSeconds());
+          pendingAction_ = TargetAction::Unlock;
+          wipePassword();
           wakeAll();
         }
       }
     }
     if (idxRep >= 0 && r > 0 && (fds[idxRep].revents & POLLIN)) {
       uint64_t n = 0;
-      if (read(repeatFd_, &n, sizeof n) > 0 && repeatCode_ && xkbState_ && scene_ &&
-          !scene_->unlocking())
+      if (read(repeatFd_, &n, sizeof n) > 0 && !authVerified_ && repeatCode_ && xkbState_ &&
+          scene_ && !scene_->unlocking())
         handleKeySym(repeatCode_, true);
     }
     if (idxIno >= 0 && r > 0 && (fds[idxIno].revents & POLLIN))
@@ -1951,14 +2366,27 @@ int App::run() {
     }
 
     double now = nowSeconds();
+    if (handoff_.shouldBeginSessionLockHandoff(now))
+      beginSessionLockHandoff("220ms parallel handoff deadline");
+    if (handoff_.shouldForceCompleteLockHandoff(now)) {
+      LLOG("handoff: safety deadline reached; forcing TOP curtain teardown");
+      destroyAllTopSurfaces();
+      handoff_.onAllLockSurfacesCommitted();
+    }
+    if (handoff_.shouldFallbackUnlockPrepare(now))
+      fallbackUnlockPrepareToDirect("unlock TOP configure timeout");
     if (cursorHideAt_ >= 0.0 && now >= cursorHideAt_)
       hideCursor();
     if (batteryAvailable_ && refreshBattery(false))
       wakeAll();
     if (scene_->nextDeadline() >= 0.0 && scene_->nextDeadline() <= now)
       wakeAll();
-    if (unlockStartedAt_ >= 0.0 && now > unlockStartedAt_ + 1.5)
-      doUnlock();
+    if (unlockStartedAt_ >= 0.0 && now > unlockStartedAt_ + 1.5) {
+      if (handoff_.phase() == LockPhase::PostUnlockTop)
+        finishPostUnlockTop();
+      else
+        doUnlock();
+    }
 
     time_t t = time(nullptr);
     tm lt{};
