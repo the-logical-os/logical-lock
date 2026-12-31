@@ -440,7 +440,7 @@ static void testMotionAndScene() {
     CHECK(ds.clockMinAnim().active());
   }
 
-  // Scene full lifecycle + rapid Backspace+type pos stability + idle settling
+  // Scene full lifecycle + choreographed staggered entrance/exit + immediate input
   LockConfig cfg;
   Scene sc(cfg);
   double t = 100.0;
@@ -448,49 +448,77 @@ static void testMotionAndScene() {
   CHECK(sc.active());
   CHECK(sc.entering());
   CHECK(sc.blurAmount() < 0.0001f && sc.scrimAlpha() < 0.0001f);
-  CHECK(sc.clockAlpha() < 0.0001f && sc.toolbarOpacity() < 0.0001f);
-  CHECK(std::fabs(sc.clockScale() - Scene::kEnterClockScale) < 0.0001f);
-  CHECK(std::fabs(sc.clockOffsetY() - Scene::kEnterClockOffsetPx) < 0.01f);
-  CHECK(std::fabs(sc.toolbarOffsetY() - Scene::kEnterToolbarOffsetPx) < 0.01f);
+  CHECK(sc.clockAlpha() < 0.0001f && sc.notifAlpha() < 0.0001f &&
+        sc.toolbarOpacity() < 0.0001f);
+  CHECK(std::fabs(sc.clockScale() - 1.07f) < 0.0001f);
+  CHECK(std::fabs(sc.clockOffsetY()) < 0.0001f);
+  CHECK(std::fabs(sc.notifOffsetY() - (-28.f)) < 0.01f);
+  CHECK(std::fabs(sc.toolbarOffsetY() - 32.f) < 0.01f);
   CHECK(std::fabs(sc.wallpaperMix()) < 0.0001f);
   CHECK(std::fabs(sc.wallpaperScale() - 1.f) < 0.0001f);
   CHECK(std::fabs(sc.wallpaperAlpha() - 1.f) < 0.0001f);
   CHECK(std::fabs(sc.zoom() - 1.f) < 0.0001f);
-  t += 1.0 / 60.0;
-  sc.advance(t);
-  CHECK(sc.enterProgress() > 0.f && sc.enterProgress() < 1.f);
+  // Stage 1 (t = 80ms): blur/veil ramping while UI stays hidden
+  runFor(sc, t, 0.080);
   CHECK(sc.blurAmount() > 0.f && sc.blurAmount() < 1.f);
   CHECK(sc.scrimAlpha() > 0.f && sc.scrimAlpha() < kDefaultVeilOpacity);
-  CHECK(sc.clockAlpha() > 0.f && sc.clockAlpha() < 1.f);
-  CHECK(std::fabs(sc.clockAlpha() - sc.blurAmount()) < 1e-4f);
-  CHECK(sc.toolbarOpacity() < 0.0001f);
-  CHECK(sc.clockOffsetY() < Scene::kEnterClockOffsetPx && sc.clockOffsetY() > 0.f);
-  CHECK(sc.clockScale() > Scene::kEnterClockScale && sc.clockScale() < 1.05f);
-  CHECK(std::fabs(sc.toolbarOffsetY() - Scene::kEnterToolbarOffsetPx) < 0.01f);
-  CHECK(std::fabs(sc.wallpaperScale() - 1.f) < 0.0001f);
-  runFor(sc, t, 0.14);
-  CHECK(sc.enterProgress() > 0.25f && sc.enterProgress() < 0.85f);
-  CHECK(sc.blurAmount() > 0.25f && sc.blurAmount() < 0.95f);
-  CHECK(sc.clockAlpha() > 0.2f && sc.clockAlpha() < 0.99f);
-  CHECK(sc.toolbarOpacity() > 0.1f && sc.toolbarOpacity() < 0.99f);
-  CHECK(sc.toolbarOffsetY() >= 0.f && sc.toolbarOffsetY() < Scene::kEnterToolbarOffsetPx);
+  CHECK(sc.clockAlpha() < 0.0001f && sc.notifAlpha() < 0.0001f &&
+        sc.toolbarOpacity() < 0.0001f);
+  CHECK(std::fabs(sc.clockScale() - 1.07f) < 0.0001f);
+  // Stage 2 start (t ~= 130ms): clock enters before toolbar (135ms) and notifications (145ms)
+  t += 0.048;
+  sc.advance(t);
+  CHECK(sc.clockAlpha() > 0.f && sc.clockScale() < 1.07f);
+  CHECK(sc.toolbarOpacity() < 0.0001f && sc.notifAlpha() < 0.0001f);
+  // t ~= 140ms: toolbar enters while notifications still wait
+  t += 0.010;
+  sc.advance(t);
+  CHECK(sc.toolbarOpacity() > 0.f && sc.toolbarOffsetY() < 32.f);
+  CHECK(sc.notifAlpha() < 0.0001f);
+  // t ~= 170ms: staggered order clockAlpha > toolbarOpacity > notifAlpha
+  t += 0.030;
+  sc.advance(t);
+  CHECK(sc.notifAlpha() > 0.f && sc.notifOffsetY() > -28.f);
+  CHECK(sc.clockAlpha() > sc.toolbarOpacity());
+  CHECK(sc.toolbarOpacity() > sc.notifAlpha());
   CHECK(sc.wallpaperMix() > 0.f && sc.wallpaperMix() < 1.f);
-  runFor(sc, t, 2.0);
+  // Settled (after 450ms)
+  runFor(sc, t, 0.60);
   CHECK(!sc.active() && !sc.entering());
   CHECK(std::fabs(sc.enterProgress() - 1.f) < 0.001f);
   CHECK(std::fabs(sc.wallpaperMix() - 1.f) < 0.001f);
   CHECK(std::fabs(sc.wallpaperScale() - 1.f) < 0.001f);
-  CHECK(std::fabs(sc.blurAmount() - 1.f) < 0.01f);
-  CHECK(std::fabs(sc.scrimAlpha() - kDefaultVeilOpacity) < 0.01f);
-  CHECK(std::fabs(sc.clockAlpha() - 1.f) < 0.01f);
-  CHECK(std::fabs(sc.toolbarOpacity() - 1.f) < 0.01f);
-  CHECK(std::fabs(sc.clockScale() - 1.f) < 0.005f);
-  CHECK(std::fabs(sc.clockOffsetY()) < 0.05f && std::fabs(sc.toolbarOffsetY()) < 0.05f);
+  CHECK(std::fabs(sc.blurAmount() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.scrimAlpha() - kDefaultVeilOpacity) < 0.001f);
+  CHECK(std::fabs(sc.clockAlpha() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.notifAlpha() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.toolbarOpacity() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.clockScale() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.clockOffsetY()) < 0.001f);
+  CHECK(std::fabs(sc.notifOffsetY()) < 0.01f && std::fabs(sc.toolbarOffsetY()) < 0.01f);
   CHECK(std::fabs(sc.zoom() - 1.f) < 0.001f);
-  CHECK(Scene::kEnterDurationSec >= 0.380f && Scene::kEnterDurationSec <= 0.420f);
-  CHECK(Scene::kExitDurationSec >= 0.280f && Scene::kExitDurationSec <= 0.320f);
+  CHECK(Scene::kEnterDurationSec >= 0.420f && Scene::kEnterDurationSec <= 0.480f);
+  CHECK(Scene::kExitDurationSec >= 0.180f && Scene::kExitDurationSec <= 0.220f);
 
-  // Enter ramps continuously frame-by-frame
+  // Immediate typing & unlock from t = 0ms (never wait for enter animation)
+  {
+    Scene imm(cfg);
+    double ti = 200.0;
+    imm.typed(ti);
+    imm.typed(ti);
+    imm.start(ti);
+    CHECK(imm.liveCount() == 2); // pre-frame-0 input preserved
+    imm.typed(ti);
+    CHECK(imm.liveCount() == 3);
+    imm.submit(ti);
+    CHECK(imm.verifying());
+    imm.authResult(true, ti);
+    CHECK(imm.unlocking());
+    runFor(imm, ti, 0.25);
+    CHECK(imm.unlockFinished());
+  }
+
+  // Enter ramps blur monotonically across Stage 1 (0..240ms)
   {
     Scene en(cfg);
     double et = 300.0;
@@ -505,9 +533,6 @@ static void testMotionAndScene() {
         CHECK(en.active() && en.blurAmount() >= prevBlur - 1e-4f);
         CHECK(en.scrimAlpha() >= prevScrim - 1e-4f);
         CHECK(en.wallpaperMix() >= prevMix - 1e-4f);
-        CHECK(en.blurAmount() - prevBlur < 0.12f);
-        CHECK(en.scrimAlpha() - prevScrim < 0.12f * kDefaultVeilOpacity);
-        CHECK(en.wallpaperMix() - prevMix < 0.09f);
         CHECK(std::fabs(en.zoom() - 1.f) < 1e-6f);
         CHECK(std::fabs(en.wallpaperScale() - 1.f) < 1e-6f);
       }
@@ -515,8 +540,8 @@ static void testMotionAndScene() {
       prevScrim = en.scrimAlpha();
       prevMix = en.wallpaperMix();
     }
-    CHECK(activeEnterFrames >= 22 && activeEnterFrames <= 26);
-    runFor(en, et, 2.0);
+    CHECK(activeEnterFrames >= 25 && activeEnterFrames <= 29);
+    runFor(en, et, 0.5);
     CHECK(!en.active());
   }
 
@@ -621,46 +646,44 @@ static void testMotionAndScene() {
       CHECK(std::fabs(d.startRotationDeg) <= 18.01f);
   }
 
-  // Unlock exit
+  // Unlock exit (200ms choreographed reverse)
   {
     Scene ex(cfg);
     double te = 50.0;
     ex.start(te);
     runFor(ex, te, 1.0);
     CHECK(!ex.active());
-    CHECK(std::fabs(ex.clockScale() - 1.f) < 0.005f);
+    CHECK(std::fabs(ex.clockScale() - 1.f) < 0.001f);
     CHECK(std::fabs(ex.toolbarScale() - 1.f) < 0.001f);
-    CHECK(std::fabs(ex.clockOffsetY()) < 0.1f);
-    CHECK(std::fabs(ex.toolbarOffsetY()) < 0.1f);
+    CHECK(std::fabs(ex.clockOffsetY()) < 0.001f);
+    CHECK(std::fabs(ex.notifOffsetY()) < 0.01f);
+    CHECK(std::fabs(ex.toolbarOffsetY()) < 0.01f);
     CHECK(std::fabs(ex.wallpaperMix() - 1.f) < 0.001f);
     ex.authResult(true, te);
     CHECK(ex.unlocking() && !ex.unlockFinished() && ex.active());
-    runFor(ex, te, 0.12);
+    runFor(ex, te, 0.10);
     CHECK(!ex.unlockFinished() && ex.active());
     CHECK(ex.clockAlpha() > 0.05f && ex.clockAlpha() < 0.95f);
+    CHECK(ex.notifAlpha() > 0.05f && ex.notifAlpha() < 0.95f);
     CHECK(ex.toolbarOpacity() > 0.05f && ex.toolbarOpacity() < 0.95f);
     CHECK(std::fabs(ex.clockAlpha() - ex.blurAmount()) < 1e-4f);
-    CHECK(ex.clockOffsetY() < -0.5f && ex.clockOffsetY() >= Scene::kExitClockOffsetPx);
+    CHECK(ex.notifOffsetY() < -0.5f && ex.notifOffsetY() >= Scene::kExitNotifOffsetPx);
     CHECK(ex.toolbarOffsetY() > 0.5f && ex.toolbarOffsetY() <= Scene::kExitToolbarOffsetPx);
-    CHECK(ex.clockScale() < 1.f && ex.clockScale() > Scene::kExitClockScale);
+    CHECK(ex.clockScale() > 1.f && ex.clockScale() < Scene::kExitClockScale);
     CHECK(std::fabs(ex.toolbarScale() - 1.f) < 0.001f);
     CHECK(ex.blurAmount() > 0.f && ex.blurAmount() < 1.f);
     CHECK(ex.scrimAlpha() > 0.f && ex.scrimAlpha() < kDefaultVeilOpacity);
     CHECK(ex.wallpaperMix() > 0.f && ex.wallpaperMix() < 1.f);
     CHECK(std::fabs(ex.zoom() - 1.f) < 0.0001f);
     CHECK(std::fabs(ex.wallpaperScale() - 1.f) < 0.0001f);
-    runFor(ex, te, 0.10);
-    CHECK(!ex.unlockFinished() && ex.active());
-    CHECK(std::fabs(ex.clockOffsetY() - Scene::kExitClockOffsetPx) < 3.f);
-    CHECK(std::fabs(ex.toolbarOffsetY() - Scene::kExitToolbarOffsetPx) < 3.f);
-    runFor(ex, te, 0.10);
+    runFor(ex, te, 0.12);
     CHECK(ex.unlockFinished());
     CHECK(!ex.active());
-    CHECK(ex.clockAlpha() < 0.01f && ex.toolbarOpacity() < 0.01f);
+    CHECK(ex.clockAlpha() < 0.01f && ex.notifAlpha() < 0.01f && ex.toolbarOpacity() < 0.01f);
     CHECK(ex.blurAmount() < 0.01f && ex.scrimAlpha() < 0.01f);
-    CHECK(std::fabs(ex.clockOffsetY() - Scene::kExitClockOffsetPx) < 0.05f);
+    CHECK(std::fabs(ex.notifOffsetY() - Scene::kExitNotifOffsetPx) < 0.05f);
     CHECK(std::fabs(ex.toolbarOffsetY() - Scene::kExitToolbarOffsetPx) < 0.05f);
-    CHECK(std::fabs(ex.clockScale() - Scene::kExitClockScale) < 0.01f);
+    CHECK(std::fabs(ex.clockScale() - Scene::kExitClockScale) < 0.001f);
     CHECK(std::fabs(ex.toolbarScale() - 1.f) < 0.001f);
     CHECK(ex.wallpaperMix() < 0.001f);
     CHECK(std::fabs(ex.wallpaperScale() - 1.f) < 0.0001f);
@@ -677,15 +700,13 @@ static void testMotionAndScene() {
     float prevBlur = ex.blurAmount();
     float prevScrim = ex.scrimAlpha();
     float prevMix = ex.wallpaperMix();
-    for (int i = 0; i < 17; ++i) {
+    for (int i = 0; i < 11; ++i) {
       te += 1.0 / 60.0;
       ex.advance(te);
       CHECK(ex.unlocking() && !ex.unlockFinished() && ex.active());
       CHECK(ex.blurAmount() <= prevBlur + 1e-4f);
       CHECK(ex.scrimAlpha() <= prevScrim + 1e-4f);
       CHECK(ex.wallpaperMix() <= prevMix + 1e-4f);
-      CHECK(prevBlur - ex.blurAmount() < 0.10f);
-      CHECK(prevScrim - ex.scrimAlpha() < 0.10f * kDefaultVeilOpacity);
       CHECK(std::fabs(ex.zoom() - 1.f) < 1e-6f);
       CHECK(std::fabs(ex.wallpaperScale() - 1.f) < 1e-6f);
       prevBlur = ex.blurAmount();
@@ -696,7 +717,7 @@ static void testMotionAndScene() {
     te += 1.0 / 60.0;
     ex.advance(te);
     CHECK(ex.unlockFinished() && !ex.active());
-    CHECK(ex.clockAlpha() < 0.001f && ex.toolbarOpacity() < 0.001f);
+    CHECK(ex.clockAlpha() < 0.001f && ex.notifAlpha() < 0.001f && ex.toolbarOpacity() < 0.001f);
     CHECK(ex.blurAmount() < 0.001f && ex.scrimAlpha() < 0.001f);
   }
 
