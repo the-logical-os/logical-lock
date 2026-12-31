@@ -1,11 +1,22 @@
 #include <clocale>
 #include <cstdio>
 #include <cstring>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "app.h"
 
+#ifndef LOGICAL_LOCK_VERSION
+#define LOGICAL_LOCK_VERSION "3.0.0"
+#endif
+
 int main(int argc, char **argv) {
+  // Prevent core dumps and ptrace inspection of in-memory password buffers.
+  prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+  rlimit coreLim{0, 0};
+  setrlimit(RLIMIT_CORE, &coreLim);
+
   bool selfCheck = false;
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
@@ -17,7 +28,7 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (!std::strcmp(argv[i], "--version")) {
-      std::puts("logical-lock 1.0.0");
+      std::puts("logical-lock " LOGICAL_LOCK_VERSION);
       return 0;
     }
     if (!std::strcmp(argv[i], "--check") || !std::strcmp(argv[i], "--dry-run")) {

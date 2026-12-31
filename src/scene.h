@@ -117,6 +117,7 @@ public:
   void typed(double now);
   void backspace(double now);
   void submit(double now);
+  void cancelVerifying(double now);
   void authResult(bool ok, double now);
   void collapse(double now);
   void resetContext(double now);

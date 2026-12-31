@@ -108,7 +108,7 @@ bool PamAuth::submit(const char *pw, size_t len) {
   if (!pw || len == 0 || len >= kMaxPassword || efd_ < 0)
     return false;
   std::lock_guard<std::mutex> g(mu_);
-  if (pending_ || working_ || quit_)
+  if (pending_ || working_ || haveResult_ || quit_)
     return false;
   memcpy(buf_, pw, len);
   buf_[len] = '\0';
@@ -179,23 +179,34 @@ int conversation(int n, const pam_message **msg, pam_response **resp, void *appd
   auto *replies = static_cast<pam_response *>(calloc(size_t(n), sizeof(pam_response)));
   if (!replies)
     return PAM_BUF_ERR;
+  auto freeReplies = [&](int count) {
+    for (int j = 0; j < count; ++j) {
+      if (replies[j].resp) {
+        explicit_bzero(replies[j].resp, strlen(replies[j].resp));
+        free(replies[j].resp);
+      }
+    }
+    free(replies);
+  };
+  if (!cd->pw) {
+    freeReplies(0);
+    return PAM_CONV_ERR;
+  }
   for (int i = 0; i < n; ++i) {
     if (!msg[i])
       continue;
     switch (msg[i]->msg_style) {
     case PAM_PROMPT_ECHO_OFF:
-    case PAM_PROMPT_ECHO_ON:
       replies[i].resp = strdup(cd->pw);
       if (!replies[i].resp) {
-        for (int j = 0; j < i; ++j)
-          if (replies[j].resp) {
-            explicit_bzero(replies[j].resp, strlen(replies[j].resp));
-            free(replies[j].resp);
-          }
-        free(replies);
+        freeReplies(i);
         return PAM_BUF_ERR;
       }
       break;
+    case PAM_PROMPT_ECHO_ON:
+      // Never disclose password material to an echoing prompt.
+      freeReplies(i);
+      return PAM_CONV_ERR;
     default:
       break;
     }
@@ -212,6 +223,8 @@ bool PamAuth::authenticate() {
     std::lock_guard<std::mutex> g(mu_);
     memcpy(local, buf_, sizeof local);
     local[kMaxPassword - 1] = '\0';
+    explicit_bzero(buf_, sizeof buf_);
+    len_ = 0;
     service = serviceName_;
   }
   ConvData cd{local};
