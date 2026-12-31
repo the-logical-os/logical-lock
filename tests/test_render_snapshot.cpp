@@ -10,6 +10,7 @@
 #include "clock_presets.h"
 #include "config.h"
 #include "gl_util.h"
+#include "hypr_windows.h"
 #include "layout.h"
 #include "renderer.h"
 #include "scene.h"
@@ -98,6 +99,164 @@ std::vector<uint8_t> makeDemoWallpaper(int w, int h) {
     }
   }
   return px;
+}
+
+std::vector<uint8_t> makeSolidRgba(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
+  std::vector<uint8_t> px(size_t(w) * size_t(h) * 4);
+  for (size_t i = 0; i < px.size(); i += 4) {
+    px[i + 0] = r;
+    px[i + 1] = g;
+    px[i + 2] = b;
+    px[i + 3] = 255;
+  }
+  return px;
+}
+
+std::vector<uint8_t> makeSplitDesktop(int w, int h) {
+  std::vector<uint8_t> px(size_t(w) * size_t(h) * 4);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      size_t i = (size_t(y) * size_t(w) + size_t(x)) * 4;
+      if (x < w / 2) {
+        px[i + 0] = 235;
+        px[i + 1] = 30;
+        px[i + 2] = 30;
+      } else {
+        px[i + 0] = 30;
+        px[i + 1] = 80;
+        px[i + 2] = 235;
+      }
+      px[i + 3] = 255;
+    }
+  }
+  return px;
+}
+
+std::vector<uint8_t> readbackTopDown(RenderTarget &fbo, int W, int H) {
+  std::vector<uint8_t> raw(size_t(W) * size_t(H) * 4);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo.fbo);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, raw.data());
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  std::vector<uint8_t> img(raw.size());
+  size_t rowBytes = size_t(W) * 4;
+  for (int y = 0; y < H; ++y) {
+    const uint8_t *srcRow = raw.data() + size_t(H - 1 - y) * rowBytes;
+    uint8_t *dstRow = img.data() + size_t(y) * rowBytes;
+    std::copy(srcRow, srcRow + rowBytes, dstRow);
+  }
+  return img;
+}
+
+void testWindowScatterRender(Renderer &renderer, RenderTarget &fbo, int W, int H, float scale) {
+  const char *monJson = R"([{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,
+    "scale":1.0,"transform":0,"activeWorkspace":{"id":1}}])";
+  const char *cliJson = R"([
+    {"mapped":true,"hidden":false,"at":[0,0],"size":[960,1080],"workspace":{"id":1},"focusHistoryID":1},
+    {"mapped":true,"hidden":false,"at":[960,0],"size":[960,1080],"workspace":{"id":1},"focusHistoryID":0}
+  ])";
+  auto parsed = parseHyprlandWindows(monJson, cliJson, 12.f);
+  CHECK(parsed.size() == 1 && parsed[0].windows.size() == 2);
+  if (parsed.empty() || parsed[0].windows.size() != 2)
+    return;
+
+  LockConfig cfg;
+  cfg.blurEnable = true;
+  cfg.showNotifications = false;
+  cfg.showPower = true;
+  Palette pal;
+  Scene scene(cfg);
+
+  OutputGL sout;
+  renderer.setWallpaper(makeSolidRgba(320, 180, 20, 180, 110), 320, 180);
+  renderer.setDesktopCapture(sout, makeSplitDesktop(320, 180), 320, 180);
+  renderer.setOutputWindows(sout, std::vector<WindowSlice>(parsed[0].windows));
+
+  FrameInfo fi;
+  fi.scene = &scene;
+  fi.pal = &pal;
+  fi.cfg = &cfg;
+  fi.clockHourText = "09";
+  fi.clockMinText = "30";
+  fi.clockTimeText = "09:30";
+  fi.dateLongText = "Wednesday, 30/12";
+  fi.userText = "fb24m";
+  fi.layoutCodeText = "en";
+  fi.passwordEmpty = true;
+
+  // t = 0ms: exact desktop slices at original pixel positions
+  double t = 10.0;
+  scene.start(t);
+  renderer.render(sout, W, H, scale, fi, fbo.fbo);
+  CHECK(glGetError() == GL_NO_ERROR);
+  auto img0 = readbackTopDown(fbo, W, H);
+  Pixel l0 = sample(img0, W, H, 480, 540);
+  Pixel r0 = sample(img0, W, H, 1440, 540);
+  CHECK(l0.r > 0.8f && l0.g < 0.25f && l0.b < 0.25f);
+  CHECK(r0.b > 0.8f && r0.r < 0.25f);
+
+  // t = 120ms: center seam reveals clean teal wallpaper, outer edges still show red/blue slices
+  for (int i = 0; i < 6; ++i) {
+    t += 0.020;
+    scene.advance(t);
+  }
+  renderer.render(sout, W, H, scale, fi, fbo.fbo);
+  CHECK(glGetError() == GL_NO_ERROR);
+  auto imgMid = readbackTopDown(fbo, W, H);
+  Pixel midSeam = sample(imgMid, W, H, 960, 260);
+  Pixel midLeft = sample(imgMid, W, H, 220, 260);
+  Pixel midRight = sample(imgMid, W, H, 1700, 260);
+  CHECK(midSeam.g > midSeam.r + 0.15f && midSeam.g > midSeam.b + 0.05f);
+  CHECK(midLeft.r > midLeft.g);
+  CHECK(midRight.b > midRight.g);
+
+  // t = 350ms+: windows completely faded out, clean wallpaper + veil everywhere
+  for (int i = 0; i < 20; ++i) {
+    t += 0.020;
+    scene.advance(t);
+  }
+  renderer.render(sout, W, H, scale, fi, fbo.fbo);
+  CHECK(glGetError() == GL_NO_ERROR);
+  auto imgEnd = readbackTopDown(fbo, W, H);
+  for (int sx : {220, 960, 1700}) {
+    Pixel p = sample(imgEnd, W, H, sx, 260);
+    CHECK(p.g > p.r + 0.10f && p.g > p.b + 0.05f);
+  }
+
+  // Exit at exitProgress = 1.0: slices return pixel-exact to original desktop positions
+  scene.authResult(true, t);
+  for (int i = 0; i < 15; ++i) {
+    t += 0.020;
+    scene.advance(t);
+  }
+  CHECK(scene.unlockFinished());
+  renderer.render(sout, W, H, scale, fi, fbo.fbo);
+  CHECK(glGetError() == GL_NO_ERROR);
+  auto imgExit = readbackTopDown(fbo, W, H);
+  Pixel le = sample(imgExit, W, H, 480, 540);
+  Pixel re = sample(imgExit, W, H, 1440, 540);
+  CHECK(le.r > 0.8f && le.g < 0.25f && le.b < 0.25f);
+  CHECK(re.b > 0.8f && re.r < 0.25f);
+  sout.destroy();
+
+  // Wallpaper-not-ready fallback: renders desktop capture without flashing black
+  OutputGL fbOut;
+  Scene fbScene(cfg);
+  renderer.setWallpaper({}, 0, 0);
+  renderer.setDesktopCapture(fbOut, makeSplitDesktop(320, 180), 320, 180);
+  renderer.setOutputWindows(fbOut, std::vector<WindowSlice>(parsed[0].windows));
+  FrameInfo fbFi = fi;
+  fbFi.scene = &fbScene;
+  fbScene.start(20.0);
+  renderer.render(fbOut, W, H, scale, fbFi, fbo.fbo);
+  CHECK(glGetError() == GL_NO_ERROR);
+  CHECK(fbOut.enterUsedFallback);
+  auto imgFb = readbackTopDown(fbo, W, H);
+  Pixel fl = sample(imgFb, W, H, 480, 540);
+  Pixel fr = sample(imgFb, W, H, 1440, 540);
+  CHECK(fl.r > 0.8f && fl.g < 0.25f && fl.b < 0.25f);
+  CHECK(fr.b > 0.8f && fr.r < 0.25f);
+  fbOut.destroy();
 }
 
 } // namespace
@@ -245,6 +404,8 @@ int main() {
   // Ensure top-center notification stack does not overlap the centered clock.
   float notifBottom = top + 3.f * (pillHh * 2.f + gap) + 32.f;
   CHECK(fi.layout.clock.clockBox.y > notifBottom);
+
+  testWindowScatterRender(renderer, fbo, W, H, kScale);
 
   out.destroy();
   fbo.destroy();

@@ -15,6 +15,7 @@
 #include "clock_presets.h"
 #include "config.h"
 #include "cursor_manager.h"
+#include "hypr_windows.h"
 #include "json.h"
 #include "layout.h"
 #include "notifications.h"
@@ -1016,9 +1017,204 @@ static void testCursorEnv() {
   CHECK(c5.size == 12);
 }
 
+static void testHyprWindowsAndScatter() {
+  // Rounding option parsing & fallback
+  CHECK(std::fabs(parseHyprlandRoundingOption(R"({"int":16})", 12.f) - 16.f) < 1e-4f);
+  CHECK(std::fabs(parseHyprlandRoundingOption(R"({"float":8.5})", 12.f) - 8.5f) < 1e-4f);
+  CHECK(std::fabs(parseHyprlandRoundingOption(R"({"int":999})", 12.f) - 64.f) < 1e-4f);
+  CHECK(std::fabs(parseHyprlandRoundingOption("{bad", 12.f) - 12.f) < 1e-4f);
+  CHECK(std::fabs(parseHyprlandRoundingOption("", 10.f) - 10.f) < 1e-4f);
+
+  // Fail-safe malformed / empty JSON
+  CHECK(parseHyprlandWindows("", "[]").empty());
+  CHECK(parseHyprlandWindows("[]", "").empty());
+  CHECK(parseHyprlandWindows("{bad", "[]").empty());
+  CHECK(parseHyprlandWindows("[]", "{bad").empty());
+  CHECK(parseHyprlandWindows("{}", "{}").empty());
+
+  // Missing env var / traversal signature / nonexistent socket return cleanly without hanging
+  {
+    const char *oldXdg = std::getenv("XDG_RUNTIME_DIR");
+    const char *oldSig = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    std::string savedXdg = oldXdg ? oldXdg : "";
+    std::string savedSig = oldSig ? oldSig : "";
+    unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    CHECK(resolveHyprlandSocketPath().empty());
+    CHECK(collectHyprlandWindows(10).empty());
+    setenv("XDG_RUNTIME_DIR", "/tmp", 1);
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", "../evil", 1);
+    CHECK(resolveHyprlandSocketPath().empty());
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", "a/b", 1);
+    CHECK(resolveHyprlandSocketPath().empty());
+    if (oldXdg)
+      setenv("XDG_RUNTIME_DIR", savedXdg.c_str(), 1);
+    else
+      unsetenv("XDG_RUNTIME_DIR");
+    if (oldSig)
+      setenv("HYPRLAND_INSTANCE_SIGNATURE", savedSig.c_str(), 1);
+    else
+      unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+
+    std::string resp;
+    CHECK(!queryHyprlandSocket("/tmp/llock-definitely-missing-hypr.sock", "j/monitors",
+                               9999999999LL, resp));
+    CHECK(resp.empty());
+  }
+
+  // Multi-monitor parsing, transform swap, clamping, filtering, z-order, rounding
+  const char *monitorsJson = R"([
+    {"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":0,
+     "disabled":false,"activeWorkspace":{"id":1},"specialWorkspace":{"id":-99,"name":"special:term"}},
+    {"id":1,"name":"HDMI-A-1","x":1920,"y":0,"width":1500,"height":2400,"scale":1.25,"transform":1,
+     "disabled":false,"activeWorkspace":{"id":2},"specialWorkspace":{"id":0,"name":""}},
+    {"id":2,"name":"DP-2","x":4000,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":0,
+     "disabled":true,"activeWorkspace":{"id":3},"specialWorkspace":{"id":0,"name":""}}
+  ])";
+  const char *clientsJson = R"([
+    {"mapped":true,"hidden":false,"at":[0,0],"size":[960,1080],"workspace":{"id":1},
+     "floating":false,"fullscreen":0,"focusHistoryID":2},
+    {"mapped":true,"hidden":false,"at":[960,0],"size":[960,1080],"workspace":{"id":1},
+     "floating":false,"fullscreen":0,"focusHistoryID":1},
+    {"mapped":true,"hidden":false,"at":[300,200],"size":[500,400],"workspace":{"id":1},
+     "floating":true,"fullscreen":0,"focusHistoryID":3},
+    {"mapped":true,"hidden":false,"at":[1200,400],"size":[400,300],"workspace":{"id":1},
+     "floating":true,"fullscreen":0,"focusHistoryID":0},
+    {"mapped":true,"hidden":false,"at":[400,100],"size":[1100,800],"workspace":{"id":-99},
+     "floating":true,"fullscreen":0,"focusHistoryID":5},
+    {"mapped":false,"hidden":false,"at":[10,10],"size":[200,200],"workspace":{"id":1},
+     "floating":false,"fullscreen":0,"focusHistoryID":0},
+    {"mapped":true,"hidden":true,"at":[10,10],"size":[200,200],"workspace":{"id":1},
+     "floating":false,"fullscreen":0,"focusHistoryID":0},
+    {"mapped":true,"hidden":false,"at":[10,10],"size":[0,200],"workspace":{"id":1},
+     "floating":false,"fullscreen":0,"focusHistoryID":0},
+    {"mapped":true,"hidden":false,"at":[10,10],"size":[200,200],"workspace":{"id":5},
+     "floating":false,"fullscreen":0,"focusHistoryID":0},
+    {"mapped":true,"hidden":false,"at":[1820,-50],"size":[500,400],"workspace":{"id":2},
+     "floating":true,"fullscreen":0,"focusHistoryID":1},
+    {"mapped":true,"hidden":false,"at":[1920,0],"size":[1920,1200],"workspace":{"id":2},
+     "floating":false,"fullscreen":2,"focusHistoryID":0}
+  ])";
+  auto parsed = parseHyprlandWindows(monitorsJson, clientsJson, 14.f);
+  CHECK(parsed.size() == 2); // disabled DP-2 skipped
+  CHECK(parsed[0].name == "DP-1");
+  CHECK(parsed[1].name == "HDMI-A-1");
+  CHECK(std::fabs(parsed[1].monW - 1920.f) < 0.5f && std::fabs(parsed[1].monH - 1200.f) < 0.5f);
+
+  // DP-1: 2 tiled + 2 floating + 1 special = 5 windows, sorted back-to-front
+  const auto &dp = parsed[0].windows;
+  CHECK(dp.size() == 5);
+  CHECK(!dp[0].floating && !dp[0].specialWorkspace && dp[0].focusHistoryId == 2);
+  CHECK(!dp[1].floating && !dp[1].specialWorkspace && dp[1].focusHistoryId == 1);
+  CHECK(dp[2].floating && !dp[2].specialWorkspace && dp[2].focusHistoryId == 3);
+  CHECK(dp[3].floating && !dp[3].specialWorkspace && dp[3].focusHistoryId == 0);
+  CHECK(dp[4].specialWorkspace && dp[4].focusHistoryId == 5);
+  // Left tiled window scatters left, right tiled window scatters right
+  CHECK(dp[0].dirX < -0.9f && std::fabs(dp[0].dirY) < 0.2f);
+  CHECK(dp[1].dirX > 0.9f && std::fabs(dp[1].dirY) < 0.2f);
+  CHECK(std::fabs(dp[0].cornerRadiusLogical - 14.f) < 1e-4f);
+
+  // HDMI-A-1: clamped partial window + fullscreen window
+  const auto &hd = parsed[1].windows;
+  CHECK(hd.size() == 2);
+  // Back window is fullscreen (not floating), front is clamped floating window
+  CHECK(hd[0].fullscreen && hd[0].cornerRadiusLogical == 0.f);
+  CHECK(hd[0].centered && std::fabs(hd[0].dirX) < 1e-5f && std::fabs(hd[0].dirY - 1.f) < 1e-5f);
+  CHECK(std::fabs(hd[0].travelFrac - 0.10f) < 1e-5f);
+  CHECK(std::fabs(hd[0].targetScale - 0.90f) < 1e-5f);
+  CHECK(std::fabs(hd[1].u0 - 0.f) < 1e-5f && std::fabs(hd[1].v0 - 0.f) < 1e-5f);
+  CHECK(std::fabs(hd[1].u1 - (400.f / 1920.f)) < 1e-4f);
+  CHECK(std::fabs(hd[1].v1 - (350.f / 1200.f)) < 1e-4f);
+
+  // Scatter direction bias for top/bottom/centered windows
+  {
+    const char *dirMon = R"([{"id":0,"name":"eDP-1","x":0,"y":0,"width":1000,"height":1000,
+      "scale":1.0,"transform":0,"activeWorkspace":{"id":1}}])";
+    const char *dirClients = R"([
+      {"mapped":true,"hidden":false,"at":[400,0],"size":[200,200],"workspace":{"id":1},"focusHistoryID":3},
+      {"mapped":true,"hidden":false,"at":[400,800],"size":[200,200],"workspace":{"id":1},"focusHistoryID":2},
+      {"mapped":true,"hidden":false,"at":[460,460],"size":[80,80],"workspace":{"id":1},"focusHistoryID":1},
+      {"mapped":true,"hidden":false,"at":[0,0],"size":[400,300],"workspace":{"id":1},"focusHistoryID":0}
+    ])";
+    auto dp2 = parseHyprlandWindows(dirMon, dirClients, 12.f);
+    CHECK(dp2.size() == 1 && dp2[0].windows.size() == 4);
+    CHECK(dp2[0].windows[0].dirY < -0.9f); // top
+    CHECK(dp2[0].windows[1].dirY > 0.9f);  // bottom
+    CHECK(dp2[0].windows[2].centered && std::fabs(dp2[0].windows[2].dirX) < 1e-5f &&
+          std::fabs(dp2[0].windows[2].dirY - 1.f) < 1e-5f); // centered fallback
+    CHECK(dp2[0].windows[3].dirX < -0.4f && dp2[0].windows[3].dirY < -0.8f &&
+          std::fabs(dp2[0].windows[3].dirY) > std::fabs(dp2[0].windows[3].dirX)); // top-left quadrant (vertical-dominant)
+  }
+
+  // Cap at kMaxScatterWindows keeping top-most windows (focusHistoryID 0 preserved)
+  {
+    const char *capMon = R"([{"id":0,"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,
+      "scale":1.0,"transform":0,"activeWorkspace":{"id":1}}])";
+    std::string capClients = "[";
+    for (int i = 0; i < 40; ++i) {
+      if (i > 0)
+        capClients += ",";
+      capClients += R"({"mapped":true,"hidden":false,"at":[100,100],"size":[400,300],)"
+                    R"("workspace":{"id":1},"floating":false,"focusHistoryID":)" +
+                    std::to_string(i) + "}";
+    }
+    capClients += "]";
+    auto capped = parseHyprlandWindows(capMon, capClients, 12.f);
+    CHECK(capped.size() == 1 && capped[0].windows.size() == size_t(kMaxScatterWindows));
+    CHECK(capped[0].windows.back().focusHistoryId == 0);
+    CHECK(capped[0].windows.front().focusHistoryId == kMaxScatterWindows - 1);
+  }
+
+  // Scatter transform interpolation: t=0 identity, mid-enter, t=1 faded, fade complete at 240ms
+  {
+    const WindowSlice &w = dp[0]; // left tiled window on 1920x1080
+    ScatterTransform t0 = evalWindowScatterAtT(w, 0.f, 1920.f, 1080.f, 1.f);
+    CHECK(std::fabs(t0.offsetX) < 1e-5f && std::fabs(t0.offsetY) < 1e-5f);
+    CHECK(std::fabs(t0.scale - 1.f) < 1e-5f && std::fabs(t0.alpha - 1.f) < 1e-5f);
+    CHECK(std::fabs(t0.x - 0.f) < 1e-3f && std::fabs(t0.y - 0.f) < 1e-3f);
+    CHECK(std::fabs(t0.w - 960.f) < 1e-3f && std::fabs(t0.h - 1080.f) < 1e-3f);
+
+    ScatterTransform tm = evalWindowScatterAtT(w, 0.5f, 1920.f, 1080.f, 1.f);
+    CHECK(tm.offsetX < -10.f && tm.scale < 1.f && tm.scale > w.targetScale);
+    CHECK(tm.alpha > 0.f && tm.alpha < 1.f);
+
+    ScatterTransform t1 = evalWindowScatterAtT(w, 1.f, 1920.f, 1080.f, 1.f);
+    CHECK(t1.alpha < 1e-5f);
+    CHECK(std::fabs(t1.scale - w.targetScale) < 1e-4f);
+    CHECK(t1.offsetX < -300.f);
+
+    ScatterTransform tFade = evalWindowScatter(w, kScatterFadeDurationSec, false, 0.f,
+                                               1920.f, 1080.f, 1.f);
+    CHECK(tFade.alpha < 1e-5f);
+
+    // Exit reverse from settled -> pixel-exact identity at exitProgress=1
+    ScatterTransform ex0 = evalWindowScatter(w, kScatterEnterDurationSec, true, 0.f,
+                                             1920.f, 1080.f, 1.f);
+    CHECK(ex0.alpha < 1e-5f && std::fabs(ex0.offsetX - t1.offsetX) < 1e-3f);
+    ScatterTransform exMid = evalWindowScatter(w, kScatterEnterDurationSec, true, 0.5f,
+                                               1920.f, 1080.f, 1.f);
+    CHECK(exMid.alpha > 0.05f && exMid.alpha < 0.95f && exMid.offsetX > ex0.offsetX &&
+          exMid.offsetX < 0.f);
+    ScatterTransform ex1 = evalWindowScatter(w, kScatterEnterDurationSec, true, 1.f,
+                                             1920.f, 1080.f, 1.f);
+    CHECK(std::fabs(ex1.offsetX) < 1e-5f && std::fabs(ex1.offsetY) < 1e-5f);
+    CHECK(std::fabs(ex1.scale - 1.f) < 1e-5f && std::fabs(ex1.alpha - 1.f) < 1e-5f);
+    CHECK(std::fabs(ex1.x - 0.f) < 1e-3f && std::fabs(ex1.w - 960.f) < 1e-3f);
+
+    // Mid-enter unlock reversal is continuous at exitProgress=0 and exact at 1
+    ScatterTransform midEnter = evalWindowScatter(w, 0.100f, false, 0.f, 1920.f, 1080.f, 1.f);
+    ScatterTransform midExit0 = evalWindowScatter(w, 0.100f, true, 0.f, 1920.f, 1080.f, 1.f);
+    CHECK(std::fabs(midEnter.offsetX - midExit0.offsetX) < 1e-4f);
+    CHECK(std::fabs(midEnter.alpha - midExit0.alpha) < 1e-4f);
+    CHECK(std::fabs(midEnter.scale - midExit0.scale) < 1e-4f);
+    ScatterTransform midExit1 = evalWindowScatter(w, 0.100f, true, 1.f, 1920.f, 1080.f, 1.f);
+    CHECK(std::fabs(midExit1.offsetX) < 1e-5f && std::fabs(midExit1.alpha - 1.f) < 1e-5f);
+  }
+}
+
 int main() {
   testJsonAndConfig();
   testCursorEnv();
+  testHyprWindowsAndScatter();
   testMotionAndScene();
   testResponsiveLayouts();
   testPasswordBuffer();
