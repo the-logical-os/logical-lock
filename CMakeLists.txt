@@ -155,6 +155,7 @@ set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 add_library(logical_lock_core STATIC
     src/clock_presets.cpp
     src/config.cpp
+    src/hypr_windows.cpp
     src/scene.cpp
     src/shapes.cpp
     src/layout.cpp
