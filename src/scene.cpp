@@ -128,14 +128,6 @@ Scene::Scene(const LockConfig &cfg) : cfg_(cfg), profile_(MotionProfile::from(cf
   pillSpring_.snap(kMinPillW);
   groupStartSp_.configure(motion::spatialDefault, true, profile_);
   groupStartSp_.snap(rowStartTarget());
-  toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
-  toolbarOffsetSp_.snap(kEnterToolbarOffsetPx);
-  clockOffsetSp_.snap(kEnterClockOffsetPx);
-  clockOffsetSp_.target = 0.f;
-  clockScaleSp_.snap(kEnterClockScale);
-  clockScaleSp_.target = 1.f;
   shake_.distance = kShakeDistance;
   for (auto &b : buttons_) {
     b.hover.snap(0.f);
@@ -158,9 +150,6 @@ void Scene::applyConfig(const LockConfig &cfg) {
   pillSpring_.target = pillTargetWidth();
   groupStartSp_.configure(motion::spatialDefault, true, profile_);
   groupStartSp_.target = rowStartTarget();
-  toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
   shake_.distance = kShakeDistance;
 }
 
@@ -168,28 +157,14 @@ void Scene::start(double now) {
   started_ = true;
   last_ = std::isfinite(now) ? now : 0.0;
   lastInput_ = last_;
-  unlocking_ = false;
-  verifying_ = false;
-  unlockFailed_ = false;
-  targetAction_ = TargetAction::Unlock;
+  // Preserve any typing, submit, target action, or unlock triggered from t=0ms
+  // before frame 0 has been rendered.
   pillSpring_.target = pillTargetWidth();
   groupStartSp_.target = rowStartTarget();
-  syncToggleTweens();
-
-  // Enter: frame 0 shows the sharp captured desktop at scale 1.0 (blur/scrim
-  // 0, UI hidden). Over ~400ms blur/scrim/UI share one expressive ease-out
-  // timeline while the clock and controls glide in on spatial springs.
-  enterElapsed_ = 0.f;
-  unlockElapsed_ = 0.f;
-  toolbarOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  clockOffsetSp_.configure(motion::spatialDefault, true, profile_);
-  clockScaleSp_.configure(motion::spatialDefault, true, profile_);
-  toolbarOffsetSp_.snap(kEnterToolbarOffsetPx);
-  toolbarOffsetSp_.target = kEnterToolbarOffsetPx; // waits +40ms stagger
-  clockOffsetSp_.snap(kEnterClockOffsetPx);
-  clockOffsetSp_.target = 0.f;
-  clockScaleSp_.snap(kEnterClockScale);
-  clockScaleSp_.target = 1.f;
+  if (!unlocking_) {
+    enterElapsed_ = 0.f;
+    syncToggleTweens();
+  }
 }
 
 void Scene::touch(double now) {
@@ -414,10 +389,12 @@ void Scene::beginUnlock(double now) {
   // timeline melts every visual back to the captured desktop continuously.
   exitStartClockAlpha_ = clockAlpha();
   exitStartToolbarAlpha_ = toolbarOpacity();
+  exitStartNotifAlpha_ = notifAlpha();
   exitStartBlur_ = blurAmount();
   exitStartScrimAlpha_ = scrimAlpha();
   exitStartClockOffset_ = clockOffsetY();
   exitStartToolbarOffset_ = toolbarOffsetY();
+  exitStartNotifOffset_ = notifOffsetY();
   exitStartClockScale_ = clockScale();
   exitStartWallpaperMix_ = wallpaperMix();
   unlocking_ = true;
@@ -437,8 +414,6 @@ void Scene::stepAll(float dt) {
     unlockElapsed_ += dt;
   if (started_ && !unlocking_ && enterElapsed_ < kEnterDurationSec) {
     enterElapsed_ = std::min(kEnterDurationSec, enterElapsed_ + dt);
-    if (enterElapsed_ >= kEnterToolbarStagger)
-      toolbarOffsetSp_.target = 0.f;
   }
 
   shake_.advance(dt);
@@ -465,9 +440,6 @@ void Scene::stepAll(float dt) {
     float sub = std::min(springRem, kStep);
     pillSpring_.step(sub);
     groupStartSp_.step(sub);
-    toolbarOffsetSp_.step(sub);
-    clockOffsetSp_.step(sub);
-    clockScaleSp_.step(sub);
     springRem -= sub;
   }
 }
@@ -514,9 +486,7 @@ bool Scene::active() const {
     if (b.hover.running || b.press.running || b.toggled.running || b.ripple.active)
       return true;
   }
-  if (!pillSpring_.settled(0.01f) || !groupStartSp_.settled(0.02f) ||
-      !toolbarOffsetSp_.settled(0.02f) || !clockOffsetSp_.settled(0.02f) ||
-      !clockScaleSp_.settled(0.001f))
+  if (!pillSpring_.settled(0.01f) || !groupStartSp_.settled(0.02f))
     return true;
   for (const auto &s : slots_) {
     if (s.dying || s.opacity.running || s.colorT.running || s.death.running ||
@@ -549,7 +519,8 @@ float Scene::exitProgress() const {
 }
 
 float Scene::enterTimeline() const {
-  return clamp01(evalCurve(CurveId::ExpressiveEffects, enterProgress()));
+  return clamp01(evalCurve(CurveId::EmphasizedDecel,
+                           clamp01(enterElapsed_ / kBlurRampDurationSec)));
 }
 
 float Scene::exitTimeline() const {
@@ -582,7 +553,7 @@ float Scene::wallpaperMix() const {
     return 1.f;
   if (unlocking_)
     return clamp01(exitStartWallpaperMix_ * (1.f - exitTimeline()));
-  return smooth01(enterProgress());
+  return smooth01(clamp01(enterElapsed_ / kBlurRampDurationSec));
 }
 
 float Scene::wallpaperScale() const { return 1.f; }
@@ -592,22 +563,43 @@ float Scene::clockAlpha() const {
     return 0.f;
   if (unlocking_)
     return clamp01(exitStartClockAlpha_ * (1.f - exitTimeline()));
-  return enterTimeline();
+  const float p = clamp01((enterElapsed_ - kClockEnterDelaySec) / kClockFadeDurationSec);
+  return clamp01(evalCurve(CurveId::EmphasizedDecel, p));
 }
 
 float Scene::clockScale() const {
   if (unlocking_)
     return exitStartClockScale_ + (kExitClockScale - exitStartClockScale_) * exitTimeline();
-  float s = std::isfinite(clockScaleSp_.x) ? clockScaleSp_.x : 1.f;
-  return s;
+  if (!started_)
+    return kEnterClockScale;
+  const float p = clamp01((enterElapsed_ - kClockEnterDelaySec) / kClockEnterDurationSec);
+  const float e = evalCurve(CurveId::EmphasizedDecel, p);
+  return kEnterClockScale + (1.f - kEnterClockScale) * e;
 }
 
 float Scene::clockOffsetY() const {
   if (unlocking_)
-    return exitStartClockOffset_ +
-           (kExitClockOffsetPx - exitStartClockOffset_) * exitTimeline();
-  float y = std::isfinite(clockOffsetSp_.x) ? clockOffsetSp_.x : kEnterClockOffsetPx;
-  return y;
+    return exitStartClockOffset_ + (kExitClockOffsetPx - exitStartClockOffset_) * exitTimeline();
+  return kEnterClockOffsetPx;
+}
+
+float Scene::notifAlpha() const {
+  if (!started_)
+    return 0.f;
+  if (unlocking_)
+    return clamp01(exitStartNotifAlpha_ * (1.f - exitTimeline()));
+  const float p = clamp01((enterElapsed_ - kNotifEnterDelaySec) / kNotifFadeDurationSec);
+  return clamp01(evalCurve(CurveId::EmphasizedDecel, p));
+}
+
+float Scene::notifOffsetY() const {
+  if (unlocking_)
+    return exitStartNotifOffset_ + (kExitNotifOffsetPx - exitStartNotifOffset_) * exitTimeline();
+  if (!started_)
+    return kEnterNotifOffsetPx;
+  const float p = clamp01((enterElapsed_ - kNotifEnterDelaySec) / kNotifEnterDurationSec);
+  const float e = evalCurve(spatialCurve(CurveId::ExpressiveDefaultSpatial), p);
+  return kEnterNotifOffsetPx * (1.f - e);
 }
 
 float Scene::toolbarScale() const { return 1.f; }
@@ -616,8 +608,11 @@ float Scene::toolbarOffsetY() const {
   if (unlocking_)
     return exitStartToolbarOffset_ +
            (kExitToolbarOffsetPx - exitStartToolbarOffset_) * exitTimeline();
-  float y = std::isfinite(toolbarOffsetSp_.x) ? toolbarOffsetSp_.x : kEnterToolbarOffsetPx;
-  return y;
+  if (!started_)
+    return kEnterToolbarOffsetPx;
+  const float p = clamp01((enterElapsed_ - kToolbarEnterDelaySec) / kToolbarEnterDurationSec);
+  const float e = evalCurve(spatialCurve(CurveId::ExpressiveDefaultSpatial), p);
+  return kEnterToolbarOffsetPx * (1.f - e);
 }
 
 float Scene::toolbarOpacity() const {
@@ -625,9 +620,8 @@ float Scene::toolbarOpacity() const {
     return 0.f;
   if (unlocking_)
     return clamp01(exitStartToolbarAlpha_ * (1.f - exitTimeline()));
-  const float span = std::max(1e-4f, kEnterDurationSec - kEnterToolbarStagger);
-  const float p = clamp01((enterElapsed_ - kEnterToolbarStagger) / span);
-  return clamp01(evalCurve(CurveId::ExpressiveEffects, p));
+  const float p = clamp01((enterElapsed_ - kToolbarEnterDelaySec) / kToolbarFadeDurationSec);
+  return clamp01(evalCurve(CurveId::EmphasizedDecel, p));
 }
 
 float Scene::pillWidth() const {

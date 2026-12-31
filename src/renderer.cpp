@@ -1693,7 +1693,7 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
   const Scene &S = *fi.scene;
   const Palette &pal = *fi.pal;
   const LockConfig &cfg = *fi.cfg;
-  const float alpha = S.clockAlpha();
+  const float alpha = S.notifAlpha();
   if (!cfg.showNotifications || alpha <= 0.002f || fi.notifications.empty())
     return;
 
@@ -1714,7 +1714,7 @@ void Renderer::drawNotifications(OutputGL &out, const FrameInfo &fi, const Appea
   const float cx = float(W) * 0.5f;
   const float pillLeft = cx - pillW * 0.5f;
   const float pillRight = cx + pillW * 0.5f;
-  const float top = std::clamp(0.032f * float(H), 20.f * u, 40.f * u);
+  const float top = std::clamp(0.032f * float(H), 20.f * u, 40.f * u) + S.notifOffsetY() * u;
 
   FontSpec appF;
   appF.family = cfg.fontMain;
