@@ -1,4 +1,5 @@
-// EGL / GLES 3.0 renderer: GPU dual-Kawase blur, SDF pill + shapes, Cairo text textures.
+// EGL / GLES 3.0 renderer translating ii/ lockscreen 1:1 with Dual-Kawase blur,
+// crisp 2D SDF shapes/cookies/ripples/shadows, and cached Cairo/Pango text & symbols.
 #pragma once
 #include <wayland-egl.h>
 
@@ -20,14 +21,29 @@ struct FrameInfo {
   const Scene *scene = nullptr;
   const Palette *pal = nullptr;
   const LockConfig *cfg = nullptr;
-  std::string clockText; // "HH\nMM" (stacked) or "HH:MM"
-  std::string dateText;
-  std::string statusText;
+
+  // Clock strings
+  std::string clockHourText;
+  std::string clockMinText;
+  std::string clockTimeText;
+  std::string clockSubText;
+  std::string dateLongText;
+  std::string dateWeekdayText;
+  std::string dateShortText;
+
+  // Toolbar strings & state
   std::string userText;
-  std::string hintText;
-  std::string subBadgeText;
-  std::vector<NotifGroup> notifications; // redacted app groups, most recent first
-  mutable DockLayout layout;             // dock geometry published for pointer hit tests
+  std::string layoutCodeText;
+  bool capsLock = false;
+  bool batteryAvailable = false;
+  bool batteryCharging = false;
+  bool batteryLow = false;
+  int batteryPercent = 0;
+  bool fingerprintsConfigured = false;
+  bool passwordEmpty = true;
+
+  std::vector<NotifGroup> notifications;
+  mutable LockLayout layout;
   int hour = 0, minute = 0, second = 0;
 };
 
@@ -35,6 +51,7 @@ struct TextTex {
   std::string key;
   GLuint tex = 0;
   int w = 0, h = 0;
+  int inkW = 0, inkH = 0, pad = 0;
 };
 
 struct IconTex {
@@ -43,31 +60,58 @@ struct IconTex {
   int w = 0, h = 0;
 };
 
-// Per-output GL resources (all live in the shared context).
-struct OutputGL {
-  static constexpr int kMaxLevels = 6;
-  static constexpr int kMaxNotifs = 6;
-  RenderTarget lvl[kMaxLevels];
+// Pre-rendered progressive blur chain: level 0 is the sharp source texture,
+// levels 1..N are FBOs with progressively stronger Dual-Kawase blur. The
+// composite shader samples adjacent levels and linearly interpolates them so
+// animation never steps discrete pass counts.
+struct BlurChain {
+  static constexpr int kMaxLevels = 5;
+  RenderTarget lvl[kMaxLevels]; // lvl[k-1] stores blur level k (1..N)
   int levels = 0;
-  int sizeW = 0, sizeH = 0;
-  uint64_t blurGeneration = 0;
-  TextTex clock, date, status, user, hint, subBadge, arrow;
-  TextTex sleepIcon, rebootIcon, powerIcon, notifFallback;
-  TextTex notifApp[kMaxNotifs], notifMeta[kMaxNotifs], notifMore, notifCount;
+  int outW = 0, outH = 0;
+  float radius = -1.f;
+  uint64_t generation = 0;
+  void destroy();
+};
+
+struct OutputGL {
+  static constexpr int kMaxNotifs = kMaxNotificationGroups;
+
+  BlurChain wallBlur;
+  // One-shot captured live desktop for this output (enter/exit background).
+  GLuint deskTex = 0;
+  int deskW = 0, deskH = 0;
+  uint64_t deskGen = 0;
+  std::vector<uint8_t> pendingDesk;
+  int pendingDeskW = 0, pendingDeskH = 0;
+  BlurChain deskBlur;
+
+  // Clock & status textures
+  TextTex clockTime, clockHour, clockMin, clockSub, dateLong, dateWeekday, dateShort;
+  TextTex quoteText;
+
+  // Toolbar textures
+  TextTex userIcon, userText;
+  TextTex kbIcon, kbText, capsBadge;
+  TextTex fpIcon, placeholderText, confirmIcon;
+  TextTex batIcon, batText;
+  TextTex sleepIcon, powerIcon, rebootIcon;
+
+  // Optional notification textures
+  TextTex notifFallback, notifMore;
+  TextTex notifApp[kMaxNotifs], notifMeta[kMaxNotifs], notifMono[kMaxNotifs],
+      notifCount[kMaxNotifs];
   IconTex notifIcon[kMaxNotifs];
+
   void destroy();
 };
 
 class Renderer {
 public:
   ~Renderer();
-  // Releases the EGL context/display. MUST run before the wl_display is disconnected
-  // (eglTerminate touches the Wayland platform proxies). Idempotent.
   void shutdown();
-  // Creates the EGL display/context. Returns false (with message) if EGL or
-  // GLES 3.0 are unavailable so the caller can bail out *before* locking.
   bool init(wl_display *dpy, std::string &err);
-  // Compiles shaders once a context is current. Safe to call repeatedly.
+  bool initSurfaceless(std::string &err);
   bool ensureReady(std::string &err);
   bool surfacelessReady() const { return ready_; }
 
@@ -78,31 +122,52 @@ public:
 
   void setWallpaper(std::vector<uint8_t> &&rgba, int w, int h);
   bool hasWallpaper() const { return wallW_ > 0; }
+  // Supplies a captured live-desktop frame for an output. The GL texture and
+  // blur pyramid are uploaded lazily while that output's context is current.
+  void setDesktopCapture(OutputGL &out, std::vector<uint8_t> &&rgba, int w, int h);
+  // Uploads the pending wallpaper texture and builds the blur pyramid for this
+  // output. Call before starting the enter timer/first frame so no fallback flashes.
+  void prepareBackground(OutputGL &out, int W, int H, float scale, bool blurEnable);
 
-  void render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi);
+  void render(OutputGL &out, int W, int H, float scale, const FrameInfo &fi, GLuint targetFbo = 0);
 
 private:
-  struct Prog {
-    GLuint id = 0;
-  };
+  void destroyGLObjects();
   void uploadWallpaper();
-  void buildBlur(OutputGL &out, int W, int H, float scale);
-  void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip);
-  void drawSolidTonal(int W, int H, float scale, float alpha, float cx, float cy,
-                      float hw, float hh, float r, Rgba fill, Rgba shadow,
-                      float sigma);
+  void uploadDesktop(OutputGL &out);
+  bool buildBlurChain(BlurChain &chain, GLuint srcTex, int srcW, int srcH, int W, int H,
+                      float scale, uint64_t generation);
+  void drawQuad(GLuint prog, float x, float y, float w, float h, int W, int H, bool flip,
+                float rotRad = 0.f);
+  void drawRRect(int W, int H, float cx, float cy, float hw, float hh, float r, Rgba fill,
+                 Rgba shadowCol, float shadowOffsetY, float shadowSigma, float shadowSpread,
+                 Rgba borderCol, float borderW, float alpha, const RippleState *ripple = nullptr,
+                 Rgba rippleCol = {0, 0, 0, 0});
   void updateText(TextTex &t, const std::string &text, const FontSpec &fs);
+  void updateSymbol(TextTex &t, const std::string &ligature, double px, bool filled);
   void updateIcon(IconTex &t, const std::string &spec, int px);
-  void drawPill(OutputGL &out, const FrameInfo &fi, int W, int H, float scale);
-  void drawNotifications(OutputGL &out, const FrameInfo &fi, int W, int H, float scale);
+
+  void drawClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
+                 float scale, float u, const LockLayout &L);
+  void drawDigitalClock(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
+                        int H, float scale, float u, const Box &box, float alpha, float subGap,
+                        float dateGap);
+  void drawToolbars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W, int H,
+                    float scale, float u, LockLayout &L);
+  void drawPasswordChars(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
+                         int H, float scale, float uBar, const Box &passBox, float tbAlpha,
+                         float tbScale, float pivotX, float pivotY, float offsetY);
+  void drawNotifications(OutputGL &out, const FrameInfo &fi, const AppearanceColors &ac, int W,
+                         int H, float scale, float u);
 
   EGLDisplay dpy_ = EGL_NO_DISPLAY;
   EGLConfig cfg_ = nullptr;
   EGLContext ctx_ = EGL_NO_CONTEXT;
+  EGLSurface pbuf_ = EGL_NO_SURFACE;
   bool ready_ = false;
 
   GLuint pCopy_ = 0, pDown_ = 0, pUp_ = 0, pComp_ = 0, pText_ = 0, pRRect_ = 0, pShapes_ = 0,
-         pDial_ = 0, pIcon_ = 0;
+         pIcon_ = 0;
   GLuint vao_ = 0;
 
   GLuint wallTex_ = 0;

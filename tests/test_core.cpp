@@ -1,19 +1,28 @@
 #include <cassert>
+#include <clocale>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <string>
 #include <unistd.h>
 
+#include "clock_presets.h"
 #include "config.h"
 #include "json.h"
 #include "layout.h"
 #include "notifications.h"
+#include "password_buf.h"
 #include "scene.h"
 #include "shapes.h"
 #include "spring.h"
+#include "xkb_layout.h"
 
+namespace fs = std::filesystem;
 using namespace llock;
 
 static int failures = 0;
@@ -33,140 +42,873 @@ static void runFor(Scene &s, double &t, double sec) {
   }
 }
 
-int main() {
-  // JSON + dotted path
+static void testJsonAndConfig() {
   Json j;
-  CHECK(parseJson(R"({"clock":{"style":"tall","size":1.5,"x":[1,2]},"a":true})", j));
-  CHECK(j.str("clock.style", "") == "tall");
-  CHECK(std::fabs(j.num("clock.size", 0) - 1.5) < 1e-9);
+  CHECK(parseJson(R"({"clock":{"preset":"stacked_bold","x":[1,2]},"a":true})", j));
+  CHECK(j.str("clock.preset", "") == "stacked_bold");
   CHECK(j.boolean("a", false));
-  CHECK(!parseJson("{\"a\":", j));
 
+  // Adversarial / malformed JSON
+  CHECK(!parseJson("", j));
+  CHECK(!parseJson("{\"a\":", j));
+  CHECK(!parseJson("{\"a\":1} trailing", j));
+  CHECK(!parseJson("{\"a\":NaN}", j));
+  CHECK(!parseJson("{\"a\":Infinity}", j));
+  CHECK(!parseJson("{\"a\":0x10}", j));
+  CHECK(!parseJson("{\"a\":+1}", j));
+  CHECK(!parseJson("{\"a\":1e500}", j));
+  CHECK(!parseJson("{\"a\":-1e500}", j));
+  CHECK(parseJson("{\"a\":1e-400}", j) && j.num("a", 1.0) == 0.0);
+  // Comma-decimal locale safety (ru_RU.UTF-8)
+  if (std::setlocale(LC_NUMERIC, "ru_RU.UTF-8")) {
+    CHECK(parseJson(R"({"x":1.25,"y":0.3})", j) && std::fabs(j.num("x", 0.0) - 1.25) < 1e-9 &&
+          std::fabs(j.num("y", 0.0) - 0.3) < 1e-9);
+    std::setlocale(LC_NUMERIC, "C");
+  }
+  CHECK(!parseJson("{\"a\":\"raw\nnewline\"}", j));
+  CHECK(!parseJson("{\"a\":\"\\x20\"}", j));
+  std::string deepOpen(40, '['), deepClose(40, ']');
+  CHECK(!parseJson(deepOpen + "1" + deepClose, j));
+
+  // Surrogate pair + \u0000 replaced safely
+  CHECK(parseJson(R"({"emoji":"\uD83D\uDD12","nul":"a\u0000b"})", j));
+  CHECK(j.str("emoji", "") == "\xF0\x9F\x94\x92");
+  std::string nulStr = j.str("nul", "");
+  CHECK(nulStr.find('\0') == std::string::npos);
+
+  // Json mutation (ensurePath) & locale-independent serialization round-trip
+  {
+    Json doc;
+    doc.ensurePath("clock.digital.preset") = Json::makeStr("tall_condensed");
+    doc.ensurePath("clock.digital.showDate") = Json::makeBool(false);
+    doc.ensurePath("input.idleTimeout") = Json::makeNum(25.0);
+    doc.ensurePath("note") = Json::makeStr("a\"b\\c\nd\t\x01");
+    doc.ensurePath("scalar") = Json::makeNum(42.0);
+    doc.ensurePath("scalar.nested") = Json::makeBool(true);
+    doc.ensurePath("clock.badFloat") = Json::makeNum(std::numeric_limits<double>::quiet_NaN());
+
+    std::string prevLoc;
+    if (const char *cur = std::setlocale(LC_NUMERIC, nullptr))
+      prevLoc = cur;
+    std::setlocale(LC_NUMERIC, "ru_RU.UTF-8");
+    std::string txt = serializeJson(doc, 2);
+    Json round;
+    CHECK(parseJson(txt, round));
+    if (!prevLoc.empty())
+      std::setlocale(LC_NUMERIC, prevLoc.c_str());
+
+    CHECK(round.str("clock.digital.preset", "") == "tall_condensed");
+    CHECK(!round.boolean("clock.digital.showDate", true));
+    CHECK(std::fabs(round.num("input.idleTimeout", 0.0) - 25.0) < 1e-9);
+    CHECK(round.str("note", "") == "a\"b\\c\nd\t\x01");
+    CHECK(round.boolean("scalar.nested", false));
+    CHECK(round.path("clock.badFloat") && round.path("clock.badFloat")->type == Json::Null);
+    CHECK(txt.find("25,") == std::string::npos);
+  }
+
+  // Hex color validation
   Rgba c;
   CHECK(parseHexColor("#ff8000", c) && std::fabs(c.r - 1.f) < 1e-3 && std::fabs(c.g - 0.5f) < 0.01f);
+  CHECK(parseHexColor("#80ff0000", c) && std::fabs(c.a - 0.5f) < 0.01f);
+  CHECK(!parseHexColor("#12345", c));
+  CHECK(!parseHexColor("#zzzzzz", c));
 
-  // Spring convergence, critically damped never overshoots.
+  // Appearance derivation matches Appearance.qml roles
+  Palette pal;
+  AppearanceColors ac = deriveAppearance(pal, true);
+  CHECK(std::isfinite(ac.colLayer0Base.r) && ac.colLayer0Base.a == 1.f);
+  CHECK(std::fabs(ac.colShadow.a - 0.3f) < 0.01f);
+
+  // Fixed internal constants
+  CHECK(std::fabs(kDigitalClockSizeMultiplier - 1.28f) < 1e-5f);
+  CHECK(kMaxNotificationGroups == 3);
+  CHECK(std::fabs(kDefaultBlurRadius - 100.f) < 1e-4f);
+  CHECK(std::fabs(kDefaultVeilOpacity - 0.30f) < 1e-4f);
+
+  // Config clamping + retaining last valid state on corrupt reload
+  LockConfig cfg;
+  cfg.digital.preset = "tall_condensed";
+  cfg.showPower = false;
+  CHECK(!parseConfigJson("{bad json", cfg));
+  CHECK(cfg.digital.preset == "tall_condensed" && !cfg.showPower);
+  CHECK(!parseConfigJson("[1,2,3]", cfg));
+  CHECK(cfg.digital.preset == "tall_condensed");
+
+  CHECK(parseConfigJson(R"({
+    "clock":{"digital":{"preset":"nonexistent_preset","colorRole":"neon"}},
+    "background":{"blur":{"enable":false,"radius":500,"extraZoom":-2},"veilOpacity":5.0},
+    "input":{"idleTimeout":0}
+  })", cfg));
+  CHECK(cfg.digital.preset == kDefaultDigitalPresetId);
+  CHECK(cfg.digital.colorRole == "on_surface");
+  CHECK(!cfg.blurEnable);
+  CHECK(cfg.idleTimeoutSec == 2.0);
+
+  // Legacy blur forms
+  {
+    LockConfig numericBlur;
+    CHECK(parseConfigJson(R"({"background":{"blur":0}})", numericBlur));
+    CHECK(!numericBlur.blurEnable);
+
+    LockConfig enabledBlur;
+    CHECK(parseConfigJson(R"({"background":{"blur":1}})", enabledBlur));
+    CHECK(enabledBlur.blurEnable);
+  }
+
+  // Exactly 6 curated digital clock presets parse cleanly
+  size_t presetCount = 0;
+  const ClockPresetSpec *presets = digitalClockPresets(presetCount);
+  CHECK(presetCount == 6);
+  const char *expectedPresetIds[6] = {"stacked_bold",  "tall_condensed", "expressive_rounded",
+                                      "editorial_serif", "clean_geometric", "retro_mono"};
+  for (size_t i = 0; i < presetCount; ++i) {
+    CHECK(std::string(presets[i].id) == expectedPresetIds[i]);
+    CHECK(presets[i].preferredFont && presets[i].preferredFont[0] != '\0');
+    CHECK(presets[i].fallbackFont && presets[i].fallbackFont[0] != '\0');
+    LockConfig pc;
+    std::string json = std::string(R"({"clock":{"digital":{"preset":")") +
+                       presets[i].id +
+                       R"(","colorRole":"primary","showDate":false,"animateChange":false}}})";
+    CHECK(parseConfigJson(json, pc));
+    CHECK(pc.digital.preset == presets[i].id);
+    CHECK(pc.digital.colorRole == "primary");
+    CHECK(!pc.digital.showDate);
+    CHECK(!pc.digital.animateChange);
+  }
+  CHECK(std::string(digitalClockPresetById("stacked_bold").preferredFont) == "Rubik");
+  CHECK(std::string(digitalClockPresetById("stacked_bold").fallbackFont) == "Nunito");
+  CHECK(digitalClockPresetById("stacked_bold").lineGapRatio >= 0.82f &&
+        digitalClockPresetById("stacked_bold").lineGapRatio <= 0.88f);
+  CHECK(std::string(digitalClockPresetById("tall_condensed").preferredFont) == "Barlow Condensed");
+  CHECK(std::string(digitalClockPresetById("expressive_rounded").preferredFont) == "Fredoka");
+  CHECK(digitalClockPresetById("expressive_rounded").layout == ClockPresetLayout::Horizontal);
+  CHECK(std::string(digitalClockPresetById("editorial_serif").preferredFont) == "Fraunces");
+  CHECK(std::string(digitalClockPresetById("clean_geometric").preferredFont) ==
+        "Plus Jakarta Sans");
+  CHECK(digitalClockPresetById("clean_geometric").layout == ClockPresetLayout::EditorialSide);
+  CHECK(std::string(digitalClockPresetById("retro_mono").preferredFont) == "JetBrains Mono");
+  CHECK(digitalClockPresetById("bogus_id").id == std::string(kDefaultDigitalPresetId));
+  CHECK(digitalClockPresetById("condensed").id == std::string("tall_condensed"));
+  CHECK(digitalClockPresetById("side").id == std::string("clean_geometric"));
+  CHECK(digitalClockPresetById("editorial_side").id == std::string("clean_geometric"));
+  CHECK(digitalClockPresetById("clean_horizontal").id == std::string("clean_geometric"));
+  CHECK(digitalClockPresetById("minimal_thin").id == std::string("retro_mono"));
+  CHECK(digitalClockPresetById("wide_display").id == std::string("expressive_rounded"));
+
+  // Legacy lock.json without clock.digital.preset migrates gracefully
+  {
+    LockConfig leg;
+    CHECK(parseConfigJson(R"({"clock":{"digital":{"vertical":false}}})", leg));
+    CHECK(leg.digital.preset == "clean_geometric");
+
+    LockConfig leg2;
+    CHECK(parseConfigJson(R"({"clock":{"digital":{"vertical":true}}})", leg2));
+    CHECK(leg2.digital.preset == "stacked_bold");
+  }
+
+  // formatLockClock covers 24h/12h x seconds off/on
+  {
+    FormattedClock f24 = formatLockClock(14, 5, 9, true, false);
+    CHECK(f24.hourText == "14" && f24.minText == "05" && f24.secText.empty());
+    CHECK(f24.amPmText.empty() && f24.timeText == "14:05" && f24.stackedSubText.empty());
+
+    FormattedClock f24s = formatLockClock(0, 5, 9, true, true);
+    CHECK(f24s.hourText == "00" && f24s.minText == "05" && f24s.secText == "09");
+    CHECK(f24s.timeText == "00:05:09" && f24s.stackedSubText == ":09");
+
+    FormattedClock f12m = formatLockClock(0, 5, 9, false, false);
+    CHECK(f12m.hourText == "12" && f12m.minText == "05" && f12m.amPmText == "AM");
+    CHECK(f12m.timeText == "12:05 AM" && f12m.stackedSubText == "AM");
+
+    FormattedClock f12p = formatLockClock(12, 30, 45, false, false);
+    CHECK(f12p.hourText == "12" && f12p.minText == "30" && f12p.amPmText == "PM");
+    CHECK(f12p.timeText == "12:30 PM" && f12p.stackedSubText == "PM");
+
+    FormattedClock f12s = formatLockClock(14, 5, 9, false, true);
+    CHECK(f12s.hourText == "02" && f12s.minText == "05" && f12s.secText == "09");
+    CHECK(f12s.amPmText == "PM" && f12s.timeText == "2:05:09 PM" &&
+          f12s.stackedSubText == ":09 PM");
+  }
+
+  // loadConfigSafe inherits 24h & seconds from system.json and ignores removed lock.json keys
+  std::string tmpRoot =
+      (fs::temp_directory_path() / ("llock-cfg-test-" + std::to_string(getpid()))).string();
+  fs::remove_all(tmpRoot);
+  fs::create_directories(tmpRoot + "/cfg/logical");
+  fs::create_directories(tmpRoot + "/state/logical");
+  setenv("XDG_CONFIG_HOME", (tmpRoot + "/cfg").c_str(), 1);
+  setenv("XDG_STATE_HOME", (tmpRoot + "/state").c_str(), 1);
+  {
+    std::ofstream sf(tmpRoot + "/cfg/logical/system.json");
+    sf << R"({"time":{"format":"h:mm ap","secondPrecision":true}})";
+  }
+  {
+    std::ofstream f(tmpRoot + "/cfg/logical/lock.json");
+    f << R"({
+      "clock":{"style":"cookie","centerClock":false,"hour24":true,"secondPrecision":false,
+               "digital":{"preset":"editorial_serif","size":"small"}},
+      "background":{"blur":{"enable":true,"extraZoom":1.5},"veilOpacity":0.8},
+      "animation":{"preset":"minimal","speed":3.0,"bouncy":false,"blur":false},
+      "notifications":{"show":true,"maxCount":6}
+    })";
+  }
+  {
+    std::ofstream f(tmpRoot + "/state/logical/colors.json");
+    f << R"({"primary":"#112233","surface":"#010203"})";
+  }
+  LockConfig loaded;
+  CHECK(loadConfigSafe(loaded));
+  CHECK(!loaded.hour24);            // inherited from system.json time.format ("h:mm ap")
+  CHECK(loaded.secondPrecision);    // inherited from system.json time.secondPrecision (true)
+  CHECK(loaded.digital.preset == "editorial_serif");
+  CHECK(loaded.blurEnable);
+  CHECK(loaded.showNotifications);
+
+  // Switch system.json back to 24h / no seconds and verify inheritance again
+  {
+    std::ofstream sf(tmpRoot + "/cfg/logical/system.json");
+    sf << R"({"time":{"format":"hh:mm","secondPrecision":false}})";
+  }
+  LockConfig loaded24;
+  CHECK(loadConfigSafe(loaded24));
+  CHECK(loaded24.hour24);
+  CHECK(!loaded24.secondPrecision);
+
+  Palette loadedPal;
+  CHECK(loadPaletteSafe(loadedPal) && loadedPal.primary.b > 0.15f);
+
+  // Corrupt live-reload retains previous good config & palette
+  {
+    std::ofstream f(tmpRoot + "/cfg/logical/lock.json");
+    f << R"({"clock":)";
+  }
+  {
+    std::ofstream f(tmpRoot + "/state/logical/colors.json");
+    f << R"(not json)";
+  }
+  CHECK(!loadConfigSafe(loaded));
+  CHECK(loaded.digital.preset == "editorial_serif" && !loaded.hour24 && loaded.secondPrecision);
+  CHECK(!loadPaletteSafe(loadedPal));
+  CHECK(loadedPal.primary.b > 0.15f);
+  std::error_code ec;
+  fs::remove_all(tmpRoot, ec);
+}
+
+static void testMotionAndScene() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+
+  // Spring hardening against extreme / NaN / negative dt
   Spring sp;
   MotionProfile mp;
   sp.configure(motion::effectsDefault, false, mp);
   sp.target = 1.f;
-  float peak = 0;
+  sp.step(0.f);
+  sp.step(-1.f);
+  sp.step(nan);
+  sp.step(inf);
+  sp.step(5.0f);
+  CHECK(std::isfinite(sp.x) && std::isfinite(sp.v));
+
+  // MotionProfile keeps expressive defaults always on
+  LockConfig mpCfg;
+  mpCfg.materialShapeChars = true;
+  MotionProfile mpDef = MotionProfile::from(mpCfg);
+  CHECK(std::fabs(mpDef.speed - 1.f) < 1e-5f);
+  CHECK(std::fabs(mpDef.bounceBias) < 1e-5f);
+  CHECK(mpDef.spatialOvershoot && mpDef.animateBlur && mpDef.morph);
+  mpCfg.materialShapeChars = false;
+  CHECK(!MotionProfile::from(mpCfg).morph);
+
+  float peak = 0.f;
+  sp.snap(0.f);
+  sp.target = 1.f;
   for (int i = 0; i < 480; ++i) {
     sp.step(kStep);
     peak = std::max(peak, sp.x);
   }
   CHECK(sp.settled() && peak < 1.001f);
-  // Spatial expressive spring overshoots.
-  Spring sp2;
-  sp2.configure(motion::spatialFast, true, mp);
-  sp2.target = 1.f;
-  peak = 0;
-  for (int i = 0; i < 480; ++i) {
-    sp2.step(kStep);
-    peak = std::max(peak, sp2.x);
+
+  // Spatial expressive Bezier overshoots; effects Bezier does not
+  float maxSpatial = 0.f, maxEffects = 0.f;
+  for (int i = 0; i <= 100; ++i) {
+    float t = float(i) / 100.f;
+    maxSpatial = std::max(maxSpatial, evalCurve(CurveId::ExpressiveFastSpatial, t));
+    maxEffects = std::max(maxEffects, evalCurve(CurveId::ExpressiveEffects, t));
   }
-  CHECK(peak > 1.02f && sp2.settled());
+  CHECK(maxSpatial > 1.02f && maxEffects <= 1.001f);
+  CHECK(evalCurve(CurveId::Emphasized, 0.f) == 0.f);
+  CHECK(std::fabs(evalCurve(CurveId::Emphasized, 1.f) - 1.f) < 1e-4f);
+  CHECK(std::isfinite(evalCurve(CurveId::Emphasized, nan)));
 
-  // Shape radii are positive and bounded.
-  for (int s = 0; s < ShapeCount; ++s)
-    for (int i = 0; i < 360; ++i) {
-      float r = shapeRadius(s, float(i) * 0.0174533f);
-      CHECK(r > 0.2f && r < 1.2f);
+  // Tween mid-animation reversal never snaps/NaNs
+  Tween tw;
+  tw.snap(0.f);
+  tw.animateTo(1.f, 0.4f, CurveId::ExpressiveFastSpatial);
+  tw.advance(0.1f);
+  float mid = tw.val;
+  tw.animateTo(0.f, 0.4f, CurveId::ExpressiveEffects);
+  CHECK(std::fabs(tw.val - mid) < 1e-4f);
+  tw.advance(-2.f);
+  tw.advance(nan);
+  tw.advance(5.f);
+  CHECK(std::isfinite(tw.val));
+
+  // ErrorShake keyframes
+  ErrorShake sh;
+  sh.trigger();
+  CHECK(sh.active());
+  sh.advance(0.050f);
+  CHECK(std::fabs(sh.offset() - (-30.f)) < 1.f);
+  sh.advance(0.050f);
+  CHECK(std::fabs(sh.offset() - 30.f) < 1.f);
+  for (int i = 0; i < 6; ++i)
+    sh.advance(0.040f);
+  CHECK(!sh.active() && sh.offset() == 0.f);
+  ErrorShake scaledShake;
+  scaledShake.distance = Scene::kShakeDistance;
+  scaledShake.trigger();
+  scaledShake.advance(0.050f);
+  CHECK(std::fabs(scaledShake.offset() - (-Scene::kShakeDistance)) < 1.f);
+  CHECK(Scene::kShakeDistance > ErrorShake::kDistance);
+
+  // Password dots: juicy M3 shape pops, holds, then SDF-morphs & shrinks to resting dot.
+  {
+    CHECK(Scene::kShapeSpawnSize >= 14.f && Scene::kShapeSpawnSize <= 16.f);
+    CHECK(Scene::kShapeRestSize >= 7.5f && Scene::kShapeRestSize <= 9.f);
+    const float spawnRatio = Scene::kShapeSpawnSize / Scene::kShapeRestSize;
+    CHECK(spawnRatio >= 1.75f && spawnRatio <= 1.95f);
+    const float gap = Scene::kCharSize - Scene::kShapeRestSize;
+    CHECK(gap >= Scene::kShapeRestSize * 1.1f && gap <= Scene::kShapeRestSize * 1.4f);
+    CHECK(PasswordCharSlot::kHoldSec >= 0.150f && PasswordCharSlot::kHoldSec <= 0.180f);
+    CHECK(PasswordCharSlot::kMorphSec >= 0.200f && PasswordCharSlot::kMorphSec <= 0.240f);
+    CHECK(std::fabs(PasswordCharSlot::kPopOvershoot - 1.15f) < 0.01f);
+
+    PasswordCharSlot slot;
+    slot.shape = PwClover4Leaf;
+    slot.startRotationDeg = 18.f;
+    slot.age = 0.f;
+    CHECK(std::fabs(slot.scale()) < 0.01f);
+    slot.age = PasswordCharSlot::kSpawnPopSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kPopScale) < 0.03f);
+    CHECK(PasswordCharSlot::kRestDiameter * slot.scale() > Scene::kShapeSpawnSize);
+    slot.age = PasswordCharSlot::kSpawnSettleSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kShapeScale) < 0.02f);
+    CHECK(std::fabs(slot.morph()) < 0.02f);
+    CHECK(std::fabs(slot.rotationDeg() - 18.f) < 0.5f);
+    slot.age = PasswordCharSlot::kMorphStartSec;
+    CHECK(std::fabs(slot.scale() - PasswordCharSlot::kShapeScale) < 0.02f);
+    CHECK(std::fabs(slot.morph()) < 0.02f);
+    slot.age = PasswordCharSlot::kMorphStartSec + PasswordCharSlot::kMorphSec * 0.5f;
+    CHECK(slot.morph() > 0.1f && slot.morph() < 0.999f);
+    CHECK(slot.scale() > 1.f && slot.scale() < PasswordCharSlot::kShapeScale);
+    CHECK(slot.rotationDeg() > 0.f && slot.rotationDeg() < 18.f);
+    slot.age = PasswordCharSlot::kMorphEndSec;
+    CHECK(std::fabs(slot.scale() - 1.0f) < 0.01f);
+    CHECK(std::fabs(slot.morph() - 1.f) < 0.001f);
+    CHECK(std::fabs(slot.rotationDeg()) < 0.001f);
+    slot.age = 2.f;
+    CHECK(std::fabs(slot.morph() - 1.f) < 0.001f);
+    slot.dying = true;
+    slot.opacity.startFromTo(1.f, 1.f, 0.001f, CurveId::Linear);
+    slot.death.startFromTo(0.f, 1.f, 0.120f, CurveId::EmphasizedAccel);
+    slot.opacity.animateTo(0.f, 0.120f, CurveId::EmphasizedAccel);
+    for (int i = 0; i < 4; ++i) {
+      slot.death.advance(0.05f);
+      slot.opacity.advance(0.05f);
     }
+    CHECK(slot.scale() < 0.01f && slot.opacity.val < 0.01f);
+  }
 
-  // Scene lifecycle.
+  // Digital clock seconds tick without restarting the fade animation; minute change animates.
+  {
+    LockConfig dc;
+    dc.digital.animateChange = true;
+    Scene ds(dc);
+    double dt = 10.0;
+    ds.start(dt);
+    runFor(ds, dt, 1.0);
+    ds.setDigitalClockText("14:05:01", "14", "05", "14:5:24");
+    CHECK(!ds.clockTimeAnim().active());
+    CHECK(ds.clockTimeAnim().currentText == "14:05:01");
+    ds.setDigitalClockText("14:05:02", "14", "05", "14:5:24");
+    CHECK(!ds.clockTimeAnim().active());
+    CHECK(ds.clockTimeAnim().currentText == "14:05:02");
+    ds.setDigitalClockText("14:06:00", "14", "06", "14:6:24");
+    CHECK(ds.clockTimeAnim().active());
+    CHECK(ds.clockHourAnim().active() == false); // hour unchanged
+    CHECK(ds.clockMinAnim().active());
+  }
+
+  // Scene full lifecycle + rapid Backspace+type pos stability + idle settling
   LockConfig cfg;
   Scene sc(cfg);
-  double t = 100;
+  double t = 100.0;
   sc.start(t);
   CHECK(sc.active());
-  runFor(sc, t, 3.0);
-  CHECK(!sc.active()); // idle: fully settled, no frames requested
-  CHECK(std::fabs(sc.blurAmount() - cfg.backgroundBlur) < 0.01f &&
-        std::fabs(sc.scrimAlpha() - cfg.backgroundScrim) < 0.01f &&
-        sc.clockAlpha() > 0.99f);
+  CHECK(sc.entering());
+  CHECK(sc.blurAmount() < 0.0001f && sc.scrimAlpha() < 0.0001f);
+  CHECK(sc.clockAlpha() < 0.0001f && sc.toolbarOpacity() < 0.0001f);
+  CHECK(std::fabs(sc.clockScale() - Scene::kEnterClockScale) < 0.0001f);
+  CHECK(std::fabs(sc.clockOffsetY() - Scene::kEnterClockOffsetPx) < 0.01f);
+  CHECK(std::fabs(sc.toolbarOffsetY() - Scene::kEnterToolbarOffsetPx) < 0.01f);
+  CHECK(std::fabs(sc.wallpaperMix()) < 0.0001f);
+  CHECK(std::fabs(sc.wallpaperScale() - 1.f) < 0.0001f);
+  CHECK(std::fabs(sc.wallpaperAlpha() - 1.f) < 0.0001f);
+  CHECK(std::fabs(sc.zoom() - 1.f) < 0.0001f);
+  t += 1.0 / 60.0;
+  sc.advance(t);
+  CHECK(sc.enterProgress() > 0.f && sc.enterProgress() < 1.f);
+  CHECK(sc.blurAmount() > 0.f && sc.blurAmount() < 1.f);
+  CHECK(sc.scrimAlpha() > 0.f && sc.scrimAlpha() < kDefaultVeilOpacity);
+  CHECK(sc.clockAlpha() > 0.f && sc.clockAlpha() < 1.f);
+  CHECK(std::fabs(sc.clockAlpha() - sc.blurAmount()) < 1e-4f);
+  CHECK(sc.toolbarOpacity() < 0.0001f);
+  CHECK(sc.clockOffsetY() < Scene::kEnterClockOffsetPx && sc.clockOffsetY() > 0.f);
+  CHECK(sc.clockScale() > Scene::kEnterClockScale && sc.clockScale() < 1.05f);
+  CHECK(std::fabs(sc.toolbarOffsetY() - Scene::kEnterToolbarOffsetPx) < 0.01f);
+  CHECK(std::fabs(sc.wallpaperScale() - 1.f) < 0.0001f);
+  runFor(sc, t, 0.14);
+  CHECK(sc.enterProgress() > 0.25f && sc.enterProgress() < 0.85f);
+  CHECK(sc.blurAmount() > 0.25f && sc.blurAmount() < 0.95f);
+  CHECK(sc.clockAlpha() > 0.2f && sc.clockAlpha() < 0.99f);
+  CHECK(sc.toolbarOpacity() > 0.1f && sc.toolbarOpacity() < 0.99f);
+  CHECK(sc.toolbarOffsetY() >= 0.f && sc.toolbarOffsetY() < Scene::kEnterToolbarOffsetPx);
+  CHECK(sc.wallpaperMix() > 0.f && sc.wallpaperMix() < 1.f);
+  runFor(sc, t, 2.0);
+  CHECK(!sc.active() && !sc.entering());
+  CHECK(std::fabs(sc.enterProgress() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.wallpaperMix() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.wallpaperScale() - 1.f) < 0.001f);
+  CHECK(std::fabs(sc.blurAmount() - 1.f) < 0.01f);
+  CHECK(std::fabs(sc.scrimAlpha() - kDefaultVeilOpacity) < 0.01f);
+  CHECK(std::fabs(sc.clockAlpha() - 1.f) < 0.01f);
+  CHECK(std::fabs(sc.toolbarOpacity() - 1.f) < 0.01f);
+  CHECK(std::fabs(sc.clockScale() - 1.f) < 0.005f);
+  CHECK(std::fabs(sc.clockOffsetY()) < 0.05f && std::fabs(sc.toolbarOffsetY()) < 0.05f);
+  CHECK(std::fabs(sc.zoom() - 1.f) < 0.001f);
+  CHECK(Scene::kEnterDurationSec >= 0.380f && Scene::kEnterDurationSec <= 0.420f);
+  CHECK(Scene::kExitDurationSec >= 0.280f && Scene::kExitDurationSec <= 0.320f);
 
+  // Enter ramps continuously frame-by-frame
+  {
+    Scene en(cfg);
+    double et = 300.0;
+    en.start(et);
+    float prevBlur = 0.f, prevScrim = 0.f, prevMix = 0.f;
+    int activeEnterFrames = 0;
+    for (int i = 0; i < 60; ++i) {
+      et += 1.0 / 60.0;
+      en.advance(et);
+      if (en.entering()) {
+        ++activeEnterFrames;
+        CHECK(en.active() && en.blurAmount() >= prevBlur - 1e-4f);
+        CHECK(en.scrimAlpha() >= prevScrim - 1e-4f);
+        CHECK(en.wallpaperMix() >= prevMix - 1e-4f);
+        CHECK(en.blurAmount() - prevBlur < 0.12f);
+        CHECK(en.scrimAlpha() - prevScrim < 0.12f * kDefaultVeilOpacity);
+        CHECK(en.wallpaperMix() - prevMix < 0.09f);
+        CHECK(std::fabs(en.zoom() - 1.f) < 1e-6f);
+        CHECK(std::fabs(en.wallpaperScale() - 1.f) < 1e-6f);
+      }
+      prevBlur = en.blurAmount();
+      prevScrim = en.scrimAlpha();
+      prevMix = en.wallpaperMix();
+    }
+    CHECK(activeEnterFrames >= 22 && activeEnterFrames <= 26);
+    runFor(en, et, 2.0);
+    CHECK(!en.active());
+  }
+
+  // Extreme dt / NaN fed to Scene::advance
+  sc.advance(t - 10.0);
+  sc.advance(t + 1000.0);
+  sc.advance(nan);
+  CHECK(std::isfinite(sc.blurAmount()) && std::isfinite(sc.toolbarOpacity()));
+
+  // Typing + Backspace + immediate re-type keeps slot pos stable at 2
   sc.wake(t);
+  const float basePillW = sc.pillWidth();
   sc.typed(t);
   sc.typed(t);
   sc.typed(t);
   CHECK(sc.liveCount() == 3);
-  runFor(sc, t, 1.0);
-  CHECK(sc.pillOpen() > 0.95f);
+  CHECK(sc.slots().back().shape >= PwSquircle && sc.slots().back().shape <= PwSoftPill);
   sc.backspace(t);
-  runFor(sc, t, 1.0);
-  CHECK(sc.slots().size() == 2);
+  CHECK(sc.liveCount() == 2);
+  sc.typed(t);
+  CHECK(sc.slots().back().pos == 2);
+  for (int i = 0; i < 5; ++i)
+    sc.typed(t);
+  runFor(sc, t, 0.6);
+  CHECK(sc.pillWidth() > basePillW + 10.f);
+  const float widePillW = sc.pillWidth();
+  sc.backspace(t);
+  sc.backspace(t);
+  runFor(sc, t, 0.8);
+  CHECK(sc.pillWidth() < widePillW - 10.f);
+  runFor(sc, t, 0.5);
+  for (const auto &slot : sc.slots()) {
+    if (!slot.dying) {
+      CHECK(slot.age >= PasswordCharSlot::kMorphEndSec);
+      CHECK(std::fabs(slot.morph() - 1.f) < 0.01f);
+      CHECK(std::fabs(slot.scale() - 1.f) < 0.05f);
+      CHECK(std::fabs(slot.rotationDeg()) < 0.1f);
+    }
+  }
 
+  // Auth fail -> shake + unlockFailed -> typed clears failure
   sc.submit(t);
   CHECK(sc.verifying() && sc.active());
   sc.authResult(false, t);
-  runFor(sc, t, 0.2);
-  CHECK(std::fabs(sc.shakeX()) > 0.5f || sc.errorFlash() > 0.1f);
-  runFor(sc, t, 3.0);
-  CHECK(sc.slots().empty() && sc.pillOpen() < 0.05f && !sc.active());
-
+  CHECK(sc.unlockFailed());
+  runFor(sc, t, 0.05);
+  CHECK(std::fabs(sc.shakeX()) > 30.f);
+  runFor(sc, t, 1.0);
+  CHECK(sc.slots().empty() && !sc.active());
   sc.typed(t);
+  CHECK(!sc.unlockFailed());
+
+  // Dots are horizontally centered and spring-reflow on type/backspace.
+  {
+    Scene re(cfg);
+    double rt = 700.0;
+    re.start(rt);
+    runFor(re, rt, 1.0);
+    re.typed(rt);
+    runFor(re, rt, 0.8);
+    const float center1 = re.groupStartX() + Scene::kCharSize * 0.5f;
+    CHECK(std::fabs(center1 - re.pillWidth() * 0.5f) < 0.25f);
+
+    const float startBefore = re.groupStartX();
+    re.typed(rt);
+    CHECK(std::fabs(re.groupStartX() - startBefore) < 0.01f);
+    rt += 1.0 / 60.0;
+    re.advance(rt);
+    CHECK(re.groupStartX() < startBefore && re.groupStartX() > startBefore - 9.f);
+    runFor(re, rt, 0.8);
+    const float center2 = re.groupStartX() + Scene::kCharSize;
+    CHECK(std::fabs(center2 - re.pillWidth() * 0.5f) < 0.25f);
+
+    const float startWide = re.groupStartX();
+    re.backspace(rt);
+    rt += 1.0 / 60.0;
+    re.advance(rt);
+    CHECK(re.groupStartX() > startWide);
+    runFor(re, rt, 0.8);
+    CHECK(std::fabs(re.groupStartX() + Scene::kCharSize * 0.5f - re.pillWidth() * 0.5f) < 0.25f);
+  }
+
+  // Fast typing keeps independent timers on every dot
+  {
+    Scene ft(cfg);
+    double tt = 800.0;
+    ft.start(tt);
+    runFor(ft, tt, 1.0);
+    for (int i = 0; i < 6; ++i) {
+      ft.typed(tt);
+      tt += 1.0 / 60.0;
+      ft.advance(tt);
+    }
+    runFor(ft, tt, 0.22);
+    const auto &sl = ft.slots();
+    CHECK(sl.size() == 6);
+    CHECK(sl[0].age > sl[5].age + 0.05f);
+    CHECK(sl[0].morph() > 0.f);
+    CHECK(sl[5].morph() < 0.01f);
+    CHECK(sl[5].age < PasswordCharSlot::kMorphStartSec);
+    for (const auto &d : sl)
+      CHECK(std::fabs(d.startRotationDeg) <= 18.01f);
+  }
+
+  // Unlock exit
+  {
+    Scene ex(cfg);
+    double te = 50.0;
+    ex.start(te);
+    runFor(ex, te, 1.0);
+    CHECK(!ex.active());
+    CHECK(std::fabs(ex.clockScale() - 1.f) < 0.005f);
+    CHECK(std::fabs(ex.toolbarScale() - 1.f) < 0.001f);
+    CHECK(std::fabs(ex.clockOffsetY()) < 0.1f);
+    CHECK(std::fabs(ex.toolbarOffsetY()) < 0.1f);
+    CHECK(std::fabs(ex.wallpaperMix() - 1.f) < 0.001f);
+    ex.authResult(true, te);
+    CHECK(ex.unlocking() && !ex.unlockFinished() && ex.active());
+    runFor(ex, te, 0.12);
+    CHECK(!ex.unlockFinished() && ex.active());
+    CHECK(ex.clockAlpha() > 0.05f && ex.clockAlpha() < 0.95f);
+    CHECK(ex.toolbarOpacity() > 0.05f && ex.toolbarOpacity() < 0.95f);
+    CHECK(std::fabs(ex.clockAlpha() - ex.blurAmount()) < 1e-4f);
+    CHECK(ex.clockOffsetY() < -0.5f && ex.clockOffsetY() >= Scene::kExitClockOffsetPx);
+    CHECK(ex.toolbarOffsetY() > 0.5f && ex.toolbarOffsetY() <= Scene::kExitToolbarOffsetPx);
+    CHECK(ex.clockScale() < 1.f && ex.clockScale() > Scene::kExitClockScale);
+    CHECK(std::fabs(ex.toolbarScale() - 1.f) < 0.001f);
+    CHECK(ex.blurAmount() > 0.f && ex.blurAmount() < 1.f);
+    CHECK(ex.scrimAlpha() > 0.f && ex.scrimAlpha() < kDefaultVeilOpacity);
+    CHECK(ex.wallpaperMix() > 0.f && ex.wallpaperMix() < 1.f);
+    CHECK(std::fabs(ex.zoom() - 1.f) < 0.0001f);
+    CHECK(std::fabs(ex.wallpaperScale() - 1.f) < 0.0001f);
+    runFor(ex, te, 0.10);
+    CHECK(!ex.unlockFinished() && ex.active());
+    CHECK(std::fabs(ex.clockOffsetY() - Scene::kExitClockOffsetPx) < 3.f);
+    CHECK(std::fabs(ex.toolbarOffsetY() - Scene::kExitToolbarOffsetPx) < 3.f);
+    runFor(ex, te, 0.10);
+    CHECK(ex.unlockFinished());
+    CHECK(!ex.active());
+    CHECK(ex.clockAlpha() < 0.01f && ex.toolbarOpacity() < 0.01f);
+    CHECK(ex.blurAmount() < 0.01f && ex.scrimAlpha() < 0.01f);
+    CHECK(std::fabs(ex.clockOffsetY() - Scene::kExitClockOffsetPx) < 0.05f);
+    CHECK(std::fabs(ex.toolbarOffsetY() - Scene::kExitToolbarOffsetPx) < 0.05f);
+    CHECK(std::fabs(ex.clockScale() - Scene::kExitClockScale) < 0.01f);
+    CHECK(std::fabs(ex.toolbarScale() - 1.f) < 0.001f);
+    CHECK(ex.wallpaperMix() < 0.001f);
+    CHECK(std::fabs(ex.wallpaperScale() - 1.f) < 0.0001f);
+    CHECK(std::fabs(ex.zoom() - 1.f) < 0.0001f);
+  }
+
+  // Unlock exit monotonic per-frame melt
+  {
+    Scene ex(cfg);
+    double te = 400.0;
+    ex.start(te);
+    runFor(ex, te, 1.0);
+    ex.authResult(true, te);
+    float prevBlur = ex.blurAmount();
+    float prevScrim = ex.scrimAlpha();
+    float prevMix = ex.wallpaperMix();
+    for (int i = 0; i < 17; ++i) {
+      te += 1.0 / 60.0;
+      ex.advance(te);
+      CHECK(ex.unlocking() && !ex.unlockFinished() && ex.active());
+      CHECK(ex.blurAmount() <= prevBlur + 1e-4f);
+      CHECK(ex.scrimAlpha() <= prevScrim + 1e-4f);
+      CHECK(ex.wallpaperMix() <= prevMix + 1e-4f);
+      CHECK(prevBlur - ex.blurAmount() < 0.10f);
+      CHECK(prevScrim - ex.scrimAlpha() < 0.10f * kDefaultVeilOpacity);
+      CHECK(std::fabs(ex.zoom() - 1.f) < 1e-6f);
+      CHECK(std::fabs(ex.wallpaperScale() - 1.f) < 1e-6f);
+      prevBlur = ex.blurAmount();
+      prevScrim = ex.scrimAlpha();
+      prevMix = ex.wallpaperMix();
+    }
+    CHECK(ex.clockAlpha() > 0.f && ex.toolbarOpacity() > 0.f);
+    te += 1.0 / 60.0;
+    ex.advance(te);
+    CHECK(ex.unlockFinished() && !ex.active());
+    CHECK(ex.clockAlpha() < 0.001f && ex.toolbarOpacity() < 0.001f);
+    CHECK(ex.blurAmount() < 0.001f && ex.scrimAlpha() < 0.001f);
+  }
+
   sc.submit(t);
   sc.authResult(true, t);
-  runFor(sc, t, 1.5);
-  CHECK(sc.unlockFinished());
-  CHECK(sc.clockAlpha() < 0.01f && sc.zoom() > 1.035f);
+  runFor(sc, t, 1.0);
+  CHECK(sc.unlockFinished() && sc.clockAlpha() < 0.01f);
 
-  // Idle timeout collapses the field.
+  // Password clear timer (10s default)
   Scene s2(cfg);
-  double t2 = 10;
+  double t2 = 10.0;
   s2.start(t2);
-  runFor(s2, t2, 2);
+  runFor(s2, t2, 1.5);
   s2.wake(t2);
   s2.typed(t2);
-  runFor(s2, t2, cfg.idleTimeoutSec + 2);
-  CHECK(s2.consumeCollapsed() && s2.pillOpen() < 0.05f);
+  CHECK(s2.nextDeadline() > t2);
+  runFor(s2, t2, cfg.idleTimeoutSec + 1.0);
+  CHECK(s2.consumeCollapsed() && s2.liveCount() == 0 && !s2.active());
+}
 
-  // Redacted notification grouping: bodies/summaries never reach the lockscreen.
+static void testResponsiveLayouts() {
+  LockConfig cfg;
+  const struct {
+    float w, h, s;
+    float userW;
+  } cases[] = {
+      {1920, 1080, 1.0f, 70},  {1920, 1200, 1.0f, 70},  {3440, 1440, 1.0f, 70},
+      {5120, 1440, 1.0f, 70},  {1080, 1920, 1.0f, 70},  {640, 480, 1.0f, 70},
+      {1920, 1080, 1.25f, 90}, {1920, 1080, 1.5f, 110}, {3840, 2160, 2.0f, 140},
+      {640, 480, 1.0f, 2000},
+  };
+  for (const auto &tc : cases) {
+    LockMetrics lm;
+    lm.W = tc.w * tc.s;
+    lm.H = tc.h * tc.s;
+    lm.scale = tc.s;
+    lm.userTextW = tc.userW;
+    lm.langTextW = 24.f * tc.s;
+    lm.batteryAvailable = true;
+    lm.batteryTextW = 24.f * tc.s;
+    LockLayout L = makeLockLayout(lm, cfg, 0.f);
+    CHECK(std::isfinite(L.u) && std::isfinite(L.uBar) && L.uBar > 0.f);
+    CHECK(L.leftIsland.x >= -0.5f);
+    CHECK(L.rightIsland.x + L.rightIsland.w <= lm.W + 0.5f);
+    CHECK(L.mainIsland.y + L.mainIsland.h <= lm.H + 0.5f);
+    CHECK(L.clock.clockBox.y >= 0.f);
+    // Clock is always horizontally and vertically centered when it fits above the toolbar.
+    CHECK(std::fabs(L.clock.clockBox.cx() - lm.W * 0.5f) < 0.5f);
+    if (L.clock.clockBox.h < L.mainIsland.y - 32.f * L.u)
+      CHECK(std::fabs(L.clock.clockBox.cy() - lm.H * 0.5f) < 0.5f);
+    CHECK(L.hit(L.passwordBox.cx(), L.passwordBox.cy()) == DockHit::Password);
+    CHECK(L.hit(L.confirmBtn.cx(), L.confirmBtn.cy()) == DockHit::Confirm);
+    CHECK(L.hit(L.sleepBtn.cx(), L.sleepBtn.cy()) == DockHit::Sleep);
+    CHECK(L.hit(L.powerBtn.cx(), L.powerBtn.cy()) == DockHit::Poweroff);
+    CHECK(L.hit(L.rebootBtn.cx(), L.rebootBtn.cy()) == DockHit::Reboot);
+    CHECK(L.hit(0.f, 0.f) == DockHit::None);
+  }
+
+  // Dynamic password pill width feeds layout without breaking island containment.
+  {
+    LockMetrics lm;
+    lm.W = 1920.f;
+    lm.H = 1080.f;
+    lm.scale = 1.f;
+    lm.passwordWidth = Scene::kMinPillW;
+    LockLayout compact = makeLockLayout(lm, cfg, 0.f);
+    lm.passwordWidth = Scene::kMaxPillW;
+    LockLayout wide = makeLockLayout(lm, cfg, 0.f);
+    CHECK(wide.passwordBox.w > compact.passwordBox.w + 5.f);
+    CHECK(compact.mainIsland.valid() && wide.mainIsland.valid());
+    CHECK(std::fabs(compact.passwordBox.h - wide.passwordBox.h) < 0.01f);
+  }
+
+  // Degenerate dimensions: 0x0, negative, NaN
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (auto [w, h] : {std::pair{0.f, 0.f}, {-100.f, -100.f}, {nan, 1080.f}}) {
+    LockMetrics lm;
+    lm.W = w;
+    lm.H = h;
+    LockLayout L = makeLockLayout(lm, cfg, nan);
+    CHECK(!L.mainIsland.valid());
+    CHECK(L.hit(nan, nan) == DockHit::None);
+  }
+
+  CHECK(std::fabs(responsiveUnit(1920.f, 1080.f) - 0.88f) < 0.005f);
+  CHECK(responsiveUnit(3440.f, 1440.f) < 1.02f && responsiveUnit(3440.f, 1440.f) > 0.98f);
+  CHECK(responsiveUnit(1080.f, 1920.f) < 0.90f);
+  CHECK(std::fabs(responsiveUnit(640.f, 480.f) - 0.50f) < 0.005f);
+
+  LockConfig noPow = cfg;
+  noPow.showPower = false;
+  LockMetrics lm;
+  lm.W = 1920.f;
+  lm.H = 1080.f;
+  lm.batteryAvailable = false;
+  LockLayout L2 = makeLockLayout(lm, noPow, 0.f);
+  CHECK(!L2.rightIsland.valid() && L2.buttons.size() == 1);
+}
+
+static void testPasswordBuffer() {
+  PasswordBuffer pw;
+  CHECK(pw.empty() && pw.size() == 0 && pw.charCount() == 0);
+  CHECK(pw.appendUtf8("a", 1));
+  CHECK(pw.appendUtf8("\xC3\xA9", 2));
+  CHECK(pw.appendUtf8("\xD0\x94", 2));
+  CHECK(pw.appendUtf8("\xF0\x9F\x94\x92", 4));
+  CHECK(pw.charCount() == 4 && pw.size() == 9);
+  CHECK(pw.popUtf8() && pw.charCount() == 3 && pw.size() == 5);
+  CHECK(!pw.appendUtf8("x\0y", 3));
+
+  const char *raw = pw.data();
+  pw.wipe();
+  CHECK(pw.empty() && pw.size() == 0);
+  for (size_t i = 0; i <= PasswordBuffer::kMaxBytes; ++i)
+    CHECK(raw[i] == '\0');
+
+  std::string big(PasswordBuffer::kMaxBytes, 'A');
+  CHECK(pw.appendUtf8(big.c_str(), big.size()));
+  CHECK(!pw.appendUtf8("B", 1));
+  pw.wipe();
+}
+
+static void testNotificationsAndIcons() {
   constexpr int64_t kNow = 2000000000LL;
   CHECK(relativeAgeLabel(kNow, kNow) == "Now");
   CHECK(relativeAgeLabel(kNow - 120000, kNow) == "2m");
   CHECK(relativeAgeLabel(kNow - 7200000, kNow) == "2h");
-  {
-    // Use a unique temporary file so the test never touches the live daemon state.
-    std::string dir = (std::filesystem::temp_directory_path() /
-                       ("llock-notif-test-" + std::to_string(getpid())))
-                          .string();
-    std::filesystem::create_directories(dir);
-    std::string path = dir + "/notifications.json";
-    {
-      std::ofstream f(path);
-      f << R"([{"appName":"Telegram Desktop","appIcon":"telegram","time":1000000.0,
-                  "summary":"SECRET SUMMARY","body":"SECRET BODY"},
-                 {"appName":"Telegram Desktop","appIcon":"telegram","time":1005000.0,
-                  "summary":"ANOTHER SECRET","body":"MORE SECRET"},
-                 {"appName":"Firefox","appIcon":"firefox","time":900000.0,
-                  "summary":"PRIVATE","body":"PRIVATE BODY"},
-                 {"appName":"Old App","appIcon":"old","time":100000.0,
-                  "summary":"OLD","body":"OLD BODY"}])";
+  CHECK(relativeAgeLabel(0, kNow) == "Now");
+  CHECK(relativeAgeLabel(-5000, kNow) == "Now");
+  CHECK(relativeAgeLabel(std::numeric_limits<int64_t>::max(), kNow) == "Now");
+  CHECK(relativeAgeLabel(std::numeric_limits<int64_t>::min(), kNow) == "Now");
+  CHECK(relativeAgeLabel(kNow + 999999, kNow) == "Now");
+
+  CHECK(sanitizeUtf8SingleLine("  Hello\x1b[31m\nWorld  ", 128) == "Hello [31m World");
+  CHECK(sanitizeUtf8SingleLine(std::string(10000, 'X'), 128).size() == 128);
+  CHECK(sanitizeUtf8SingleLine("bad\xFF\xFE\x80ok", 128).find("ok") != std::string::npos);
+  CHECK(sanitizeUtf8SingleLine("ab\xE2\x80\xAE" "cd", 128) == "abcd");
+  CHECK(extractMonogram("telegram") == "T");
+  CHECK(extractMonogram("   ") == "?");
+  CHECK(extractMonogram("\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82") == "\xD0\xBF");
+
+  std::string dir =
+      (fs::temp_directory_path() / ("llock-notif-stress-" + std::to_string(getpid()))).string();
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  std::string path = dir + "/notifications.json";
+  for (int count : {0, 1, 10, 200}) {
+    std::ofstream f(path);
+    f << "[";
+    for (int i = 0; i < count; ++i) {
+      if (i > 0)
+        f << ",";
+      if (i == 0) {
+        f << R"({"appName":")" << std::string(10000, 'Z')
+          << R"(","appIcon":"","time":)" << (kNow - 1000)
+          << R"(,"summary":"SECRET","body":"TOP SECRET"})";
+      } else {
+        f << R"({"appName":"App )" << (i % 5) << R"(","appIcon":"missing","time":)"
+          << (kNow - i * 100) << R"(,"body":"HIDDEN"})";
+      }
     }
-    auto groups = loadNotificationGroups(path, 1000000, 180);
-    CHECK(groups.size() == 2);
-    CHECK(groups[0].app == "Telegram Desktop" && groups[0].count == 2);
-    CHECK(groups[1].app == "Firefox" && groups[1].count == 1);
-    CHECK(groups[0].ageLabel == "Now");
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
+    f << "]";
+    f.close();
+    auto groups = loadNotificationGroups(path, kNow, 3600);
+    if (count == 0)
+      CHECK(groups.empty());
+    else
+      CHECK(!groups.empty() && groups[0].app.size() <= 128);
   }
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
 
-  // Dock hit-testing matches drawn button geometry.
-  {
-    LockConfig c;
-    DockLayout L = makeDockLayout({3440, 1440, 1.f, 60.f, 30.f, 220.f}, c, 0.f);
-    CHECK(L.hit(L.password.cx(), L.password.cy()) == DockHit::Password);
-    CHECK(L.hit(L.buttons[0].box.cx(), L.buttons[0].box.cy()) == DockHit::Submit);
-    CHECK(L.hit(L.buttons[3].box.cx(), L.buttons[3].box.cy()) == DockHit::Poweroff);
-    CHECK(L.hit(0.f, 0.f) == DockHit::None);
-    c.showPower = false;
-    DockLayout L2 = makeDockLayout({3440, 1440, 1.f, 60.f, 30.f, 220.f}, c, 0.f);
-    CHECK(L2.buttons.size() == 1);
+static void testShapesAndXkb() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (int s = 0; s < PwShapeCount; ++s) {
+    float dIn = shapeSignedDistance(s, 0.f, 0.f, 10.f);
+    float dOut = shapeSignedDistance(s, 25.f, 25.f, 10.f);
+    CHECK(std::isfinite(dIn) && dIn < 0.f);
+    CHECK(std::isfinite(dOut) && dOut > 0.f);
+    CHECK(std::isfinite(shapeSignedDistance(s, nan, 0.f, 10.f)));
+    CHECK(std::isfinite(shapeSignedDistanceMorph(s, 3.f, -2.f, 10.f, 0.5f, 0.4f)));
+    CHECK(std::fabs(shapeSignedDistanceMorph(s, 0.f, 0.f, 10.f, 1.f, 1.2f) - (-10.f)) < 0.01f);
   }
+  CHECK(passwordShapeForIndex(0) == PwSquircle);
+  CHECK(passwordShapeForIndex(1) == PwClover4Leaf);
+  CHECK(passwordShapeForIndex(2) == PwRoundedDiamond);
+  CHECK(passwordShapeForIndex(3) == PwSoftPill);
+  CHECK(passwordShapeForIndex(4) == PwSquircle);
+  CHECK(passwordShapeForIndex(-1) == PwSoftPill);
 
+  const char *sampleLst =
+      "! layout\n"
+      "  us              English (US)\n"
+      "  ru              Russian\n"
+      "! variant\n"
+      "  colemak         us: English (Colemak)\n";
+  auto map = parseXkbBaseLst(sampleLst);
+  CHECK(loadAndResolveXkbCode("English (US)", map) == "us");
+  CHECK(loadAndResolveXkbCode("Russian", map) == "ru");
+  CHECK(loadAndResolveXkbCode("English (Colemak)", map) == "us");
+  CHECK(loadAndResolveXkbCode("Klingon", map) == "kl");
+  CHECK(loadAndResolveXkbCode("", map) == "en");
+}
+
+int main() {
+  testJsonAndConfig();
+  testMotionAndScene();
+  testResponsiveLayouts();
+  testPasswordBuffer();
+  testNotificationsAndIcons();
+  testShapesAndXkb();
   if (failures == 0)
     std::puts("all tests passed");
   return failures ? 1 : 0;

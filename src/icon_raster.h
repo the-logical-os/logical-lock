@@ -1,5 +1,5 @@
-// Offscreen app-icon rasteriser for redacted lockscreen notifications.
-// Produces a square premultiplied RGBA8 bitmap ready for GL upload.
+// Offscreen app-icon and Material Symbol vector fallback rasterizers.
+// Produces square premultiplied RGBA8 bitmaps ready for GL upload.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -14,5 +14,9 @@ struct IconBitmap {
 };
 
 IconBitmap rasterizeAppIcon(const std::string &spec, int px);
+
+// Clean Cairo vector fallback for all 13 Material Symbols used by the lockscreen
+// when the "Material Symbols Rounded" font is unavailable.
+IconBitmap rasterizeMaterialSymbolFallback(const std::string &name, int px, bool filled);
 
 } // namespace llock

@@ -1,26 +1,31 @@
-// M3 Expressive shape table. The analytic polar-radius functions here are mirrored
-// in the GLSL SDF shader (renderer.cpp); keep both in sync.
+// M3 Expressive 2D SDF shapes. Mirrored 1:1 in the GLES3 fragment shaders (renderer.cpp).
 #pragma once
 
 namespace llock {
 
-enum ShapeId {
-  ShapeCircle = 0,
-  ShapeSquircle,   // soft rounded square
-  ShapeBurst,      // "soft burst" star (12 points)
-  ShapeCookie,     // 9-sided scalloped cookie
-  ShapeClover,     // 4-leaf clover
-  ShapeFlower,     // sunny / flower (8 petals)
-  ShapePentagon,   // soft pentagon
-  ShapeTiltedSquare, // tilted rounded square
-  ShapeCount
+// Soft Material 3 password dot shapes + circle morph target.
+enum PasswordShapeId {
+  PwSquircle = 0,
+  PwClover4Leaf = 1,
+  PwRoundedDiamond = 2,
+  PwSoftPill = 3,
+  PwSimpleDot = 4,
+  PwShapeCount = 5,
+  PwDiamond = PwRoundedDiamond,
+  PwPill = PwSoftPill
 };
 
-// Normalised polar radius of a shape (max radius ~= 1) at angle `theta` (radians).
-float shapeRadius(int shape, float theta);
-// Shapes cycled deterministically per character index (pop-in silhouettes).
-int popShapeForIndex(int index);
-// Shape the character settles into.
-int settleShapeForIndex(int index);
+// Number of expressive shapes cycled while typing (before each dot settles to a circle).
+inline constexpr int kPasswordExpressiveShapeCount = 4;
+
+// Cycles soft M3 shapes (squircle, clover, rounded diamond, soft pill) by index.
+int passwordShapeForIndex(int index);
+
+// True 2D signed distance in px (negative inside, positive outside) for a shape.
+float shapeSignedDistance(int shapeId, float px, float py, float halfSize);
+
+// Shape SDF with rotation (radians) and morph toward a clean circle (0 = shape, 1 = circle).
+float shapeSignedDistanceMorph(int shapeId, float px, float py, float halfSize, float morph,
+                               float rotationRad);
 
 } // namespace llock

@@ -1,11 +1,13 @@
 #include "icon_raster.h"
 #include "config.h"
 
+#include <cairo.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <librsvg/rsvg.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +18,11 @@ namespace fs = std::filesystem;
 
 namespace llock {
 namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr uintmax_t kMaxIconFileBytes = 8u * 1024u * 1024u;
+constexpr int kMaxIconSourceDim = 4096;
+constexpr int kMaxRasterPx = 512;
 
 std::string toLowerAscii(std::string s) {
   for (char &c : s)
@@ -125,9 +132,14 @@ std::vector<std::string> iconSearchDirs() {
 }
 
 std::string resolveIconPath(const std::string &name) {
+  if (name.empty())
+    return "";
   std::error_code ec;
-  if (!name.empty() && name[0] == '/' && fs::is_regular_file(name, ec))
-    return name;
+  if (name[0] == '/') {
+    if (fs::is_regular_file(name, ec))
+      return name;
+    return "";
+  }
   static const char *const exts[] = {".svg", ".png", ".xpm", ""};
   static const std::vector<std::string> dirs = iconSearchDirs();
   for (const auto &dir : dirs)
@@ -139,18 +151,54 @@ std::string resolveIconPath(const std::string &name) {
   return "";
 }
 
+IconBitmap extractCairoSurface(cairo_surface_t *surf, int px) {
+  IconBitmap out;
+  out.w = out.h = px;
+  out.rgba.assign(size_t(px) * px * 4, 0);
+  cairo_surface_flush(surf);
+  const uint8_t *src = cairo_image_surface_get_data(surf);
+  int stride = cairo_image_surface_get_stride(surf);
+  if (!src || stride < px * 4)
+    return IconBitmap{};
+  for (int y = 0; y < px; ++y)
+    for (int x = 0; x < px; ++x) {
+      const uint8_t *s = src + size_t(y) * stride + size_t(x) * 4;
+      uint8_t *d = out.rgba.data() + (size_t(y) * px + x) * 4;
+      // Cairo ARGB32 on little-endian is premultiplied BGRA -> RGBA.
+      d[0] = s[2];
+      d[1] = s[1];
+      d[2] = s[0];
+      d[3] = s[3];
+    }
+  return out;
+}
+
+void drawRoundedRect(cairo_t *cr, double x, double y, double w, double h, double r) {
+  r = std::clamp(r, 0.0, std::min(w, h) * 0.5);
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x + w - r, y + r, r, -kPi * 0.5, 0.0);
+  cairo_arc(cr, x + w - r, y + h - r, r, 0.0, kPi * 0.5);
+  cairo_arc(cr, x + r, y + h - r, r, kPi * 0.5, kPi);
+  cairo_arc(cr, x + r, y + r, r, kPi, kPi * 1.5);
+  cairo_close_path(cr);
+}
+
 } // namespace
 
 IconBitmap rasterizeAppIcon(const std::string &spec, int px) {
   IconBitmap out;
-  if (spec.empty() || px <= 0)
+  if (spec.empty() || px <= 0 || px > kMaxRasterPx)
     return out;
   std::string file = resolveIconPath(decodeUri(spec));
   if (file.empty())
     return out;
+  std::error_code ec;
+  if (!fs::is_regular_file(file, ec))
+    return out;
+  uintmax_t sz = fs::file_size(file, ec);
+  if (ec || sz == 0 || sz > kMaxIconFileBytes)
+    return out;
 
-  out.w = out.h = px;
-  out.rgba.assign(size_t(px) * px * 4, 0);
   std::string ext = toLowerAscii(fs::path(file).extension().string());
 
   if (ext == ".svg") {
@@ -164,8 +212,7 @@ IconBitmap rasterizeAppIcon(const std::string &spec, int px) {
     }
     if (!handle)
       return IconBitmap{};
-    cairo_surface_t *surf =
-        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px, px);
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px, px);
     if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
       if (surf)
         cairo_surface_destroy(surf);
@@ -173,30 +220,30 @@ IconBitmap rasterizeAppIcon(const std::string &spec, int px) {
       return IconBitmap{};
     }
     cairo_t *cr = cairo_create(surf);
+    if (!cr || cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+      if (cr)
+        cairo_destroy(cr);
+      cairo_surface_destroy(surf);
+      g_object_unref(handle);
+      return IconBitmap{};
+    }
     RsvgRectangle vp{0.0, 0.0, double(px), double(px)};
     GError *rerr = nullptr;
     bool ok = rsvg_handle_render_document(handle, cr, &vp, &rerr) != FALSE;
     if (rerr)
       g_error_free(rerr);
-    cairo_surface_flush(surf);
-    // Cairo ARGB32 on little-endian is premultiplied BGRA; convert to RGBA8.
-    const uint8_t *src = cairo_image_surface_get_data(surf);
-    int stride = cairo_image_surface_get_stride(surf);
-    for (int y = 0; y < px; ++y)
-      for (int x = 0; x < px; ++x) {
-        const uint8_t *s = src + y * stride + x * 4;
-        uint8_t *d = out.rgba.data() + (size_t(y) * px + x) * 4;
-        d[0] = s[2];
-        d[1] = s[1];
-        d[2] = s[0];
-        d[3] = s[3];
-      }
+    IconBitmap bm = ok ? extractCairoSurface(surf, px) : IconBitmap{};
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
     g_object_unref(handle);
-    if (!ok)
-      return IconBitmap{};
-    return out;
+    return bm;
+  }
+
+  // Probe dimensions first to guard against decompression bombs.
+  int fw = 0, fh = 0;
+  if (!gdk_pixbuf_get_file_info(file.c_str(), &fw, &fh) || fw <= 0 || fh <= 0 ||
+      fw > kMaxIconSourceDim || fh > kMaxIconSourceDim) {
+    return IconBitmap{};
   }
 
   GError *err = nullptr;
@@ -213,10 +260,12 @@ IconBitmap rasterizeAppIcon(const std::string &spec, int px) {
   int iw = gdk_pixbuf_get_width(pb), ih = gdk_pixbuf_get_height(pb);
   int ch = gdk_pixbuf_get_n_channels(pb), rs = gdk_pixbuf_get_rowstride(pb);
   const guchar *src = gdk_pixbuf_get_pixels(pb);
-  if (iw <= 0 || ih <= 0 || ch < 3 || !src) {
+  if (iw <= 0 || ih <= 0 || ch < 3 || !src || rs < iw * ch) {
     g_object_unref(pb);
     return IconBitmap{};
   }
+  out.w = out.h = px;
+  out.rgba.assign(size_t(px) * px * 4, 0);
   int ox = (px - iw) / 2, oy = (px - ih) / 2;
   for (int y = 0; y < ih; ++y) {
     int dy = y + oy;
@@ -237,6 +286,198 @@ IconBitmap rasterizeAppIcon(const std::string &spec, int px) {
   }
   g_object_unref(pb);
   return out;
+}
+
+IconBitmap rasterizeMaterialSymbolFallback(const std::string &name, int px, bool filled) {
+  if (px <= 0 || px > kMaxRasterPx)
+    return IconBitmap{};
+  cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px, px);
+  if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+    if (surf)
+      cairo_surface_destroy(surf);
+    return IconBitmap{};
+  }
+  cairo_t *cr = cairo_create(surf);
+  if (!cr || cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+    if (cr)
+      cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    return IconBitmap{};
+  }
+  // Draw normalized in 24x24 viewbox.
+  cairo_scale(cr, double(px) / 24.0, double(px) / 24.0);
+  cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
+  cairo_set_line_width(cr, 2.0);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+  if (name == "arrow_right_alt") {
+    cairo_move_to(cr, 5.0, 12.0);
+    cairo_line_to(cr, 18.5, 12.0);
+    cairo_stroke(cr);
+    cairo_move_to(cr, 13.5, 7.0);
+    cairo_line_to(cr, 18.5, 12.0);
+    cairo_line_to(cr, 13.5, 17.0);
+    cairo_stroke(cr);
+  } else if (name == "power_settings_new") {
+    cairo_move_to(cr, 12.0, 4.0);
+    cairo_line_to(cr, 12.0, 11.5);
+    cairo_stroke(cr);
+    cairo_arc(cr, 12.0, 12.5, 6.8, -kPi * 0.28, kPi * 1.28);
+    cairo_stroke(cr);
+  } else if (name == "restart_alt") {
+    cairo_arc(cr, 12.0, 12.0, 6.8, -kPi * 0.45, kPi * 1.15);
+    cairo_stroke(cr);
+    cairo_move_to(cr, 12.0, 2.8);
+    cairo_line_to(cr, 12.0, 7.6);
+    cairo_line_to(cr, 8.2, 5.2);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+  } else if (name == "dark_mode") {
+    if (filled) {
+      cairo_arc(cr, 12.0, 12.0, 7.2, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+      cairo_arc(cr, 15.2, 9.2, 5.8, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    } else {
+      cairo_arc(cr, 12.0, 12.0, 7.0, 0.35 * kPi, 1.65 * kPi);
+      cairo_arc_negative(cr, 15.0, 9.2, 5.6, 1.50 * kPi, 0.50 * kPi);
+      cairo_close_path(cr);
+      cairo_stroke(cr);
+    }
+  } else if (name == "account_circle") {
+    if (filled) {
+      cairo_arc(cr, 12.0, 12.0, 8.8, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+      cairo_arc(cr, 12.0, 9.5, 2.9, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_save(cr);
+      cairo_arc(cr, 12.0, 12.0, 8.8, 0.0, 2.0 * kPi);
+      cairo_clip(cr);
+      cairo_arc(cr, 12.0, 19.2, 5.4, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_restore(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    } else {
+      cairo_arc(cr, 12.0, 12.0, 8.6, 0.0, 2.0 * kPi);
+      cairo_stroke(cr);
+      cairo_arc(cr, 12.0, 9.5, 2.6, 0.0, 2.0 * kPi);
+      cairo_stroke(cr);
+      cairo_arc(cr, 12.0, 19.5, 5.6, kPi * 1.18, kPi * 1.82);
+      cairo_stroke(cr);
+    }
+  } else if (name == "keyboard_alt") {
+    drawRoundedRect(cr, 3.0, 6.0, 18.0, 12.0, 2.4);
+    if (filled) {
+      cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    } else {
+      cairo_stroke(cr);
+    }
+    for (int row = 0; row < 2; ++row) {
+      for (int col = 0; col < 4; ++col) {
+        cairo_arc(cr, 7.2 + col * 3.2, 9.5 + row * 2.8, 0.85, 0.0, 2.0 * kPi);
+        cairo_fill(cr);
+      }
+    }
+    drawRoundedRect(cr, 8.0, 14.3, 8.0, 1.5, 0.7);
+    cairo_fill(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+  } else if (name == "bolt") {
+    cairo_move_to(cr, 13.5, 3.0);
+    cairo_line_to(cr, 6.2, 13.0);
+    cairo_line_to(cr, 11.5, 13.0);
+    cairo_line_to(cr, 10.5, 21.0);
+    cairo_line_to(cr, 17.8, 11.0);
+    cairo_line_to(cr, 12.5, 11.0);
+    cairo_close_path(cr);
+    if (filled)
+      cairo_fill(cr);
+    else
+      cairo_stroke(cr);
+  } else if (name == "battery_android_full") {
+    drawRoundedRect(cr, 9.6, 3.0, 4.8, 2.2, 0.8);
+    cairo_fill(cr);
+    drawRoundedRect(cr, 6.8, 5.2, 10.4, 15.8, 2.2);
+    if (filled)
+      cairo_fill(cr);
+    else {
+      cairo_stroke(cr);
+      drawRoundedRect(cr, 8.8, 7.4, 6.4, 11.4, 1.0);
+      cairo_fill(cr);
+    }
+  } else if (name == "lock") {
+    cairo_arc(cr, 12.0, 8.5, 3.8, kPi, 2.0 * kPi);
+    cairo_line_to(cr, 15.8, 11.0);
+    cairo_move_to(cr, 8.2, 8.5);
+    cairo_line_to(cr, 8.2, 11.0);
+    cairo_stroke(cr);
+    drawRoundedRect(cr, 5.5, 10.8, 13.0, 9.6, 2.2);
+    if (filled) {
+      cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+      cairo_arc(cr, 12.0, 15.6, 1.6, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    } else {
+      cairo_stroke(cr);
+      cairo_arc(cr, 12.0, 15.6, 1.3, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+    }
+  } else if (name == "coffee") {
+    drawRoundedRect(cr, 5.5, 6.5, 10.5, 10.5, 2.0);
+    if (filled)
+      cairo_fill(cr);
+    else
+      cairo_stroke(cr);
+    cairo_arc(cr, 16.0, 10.8, 2.7, -kPi * 0.48, kPi * 0.48);
+    cairo_stroke(cr);
+    cairo_move_to(cr, 4.5, 19.5);
+    cairo_line_to(cr, 18.0, 19.5);
+    cairo_stroke(cr);
+  } else if (name == "fingerprint") {
+    cairo_set_line_width(cr, 1.7);
+    cairo_arc(cr, 12.0, 12.5, 2.5, kPi * 1.1, kPi * 1.9);
+    cairo_stroke(cr);
+    cairo_arc(cr, 12.0, 12.5, 5.0, kPi * 0.9, kPi * 2.1);
+    cairo_stroke(cr);
+    cairo_arc(cr, 12.0, 12.5, 7.6, kPi * 0.85, kPi * 2.15);
+    cairo_stroke(cr);
+    cairo_move_to(cr, 12.0, 12.5);
+    cairo_line_to(cr, 12.0, 18.5);
+    cairo_stroke(cr);
+  } else if (name == "format_quote") {
+    for (double ox : {6.5, 13.5}) {
+      cairo_arc(cr, ox + 1.5, 10.0, 2.4, 0.0, 2.0 * kPi);
+      cairo_fill(cr);
+      cairo_move_to(cr, ox + 3.6, 10.5);
+      cairo_curve_to(cr, ox + 3.6, 14.0, ox + 1.8, 16.2, ox - 0.2, 17.0);
+      cairo_stroke(cr);
+    }
+  } else {
+    // "notifications" bell fallback
+    cairo_move_to(cr, 6.2, 16.8);
+    cairo_line_to(cr, 17.8, 16.8);
+    cairo_line_to(cr, 16.2, 14.2);
+    cairo_line_to(cr, 16.2, 10.5);
+    cairo_arc_negative(cr, 12.0, 10.5, 4.2, 0.0, kPi);
+    cairo_line_to(cr, 7.8, 14.2);
+    cairo_close_path(cr);
+    if (filled)
+      cairo_fill(cr);
+    else
+      cairo_stroke(cr);
+    cairo_arc(cr, 12.0, 18.6, 1.8, 0.0, kPi);
+    cairo_fill(cr);
+  }
+
+  IconBitmap bm = extractCairoSurface(surf, px);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
+  return bm;
 }
 
 } // namespace llock

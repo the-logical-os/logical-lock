@@ -6,41 +6,95 @@
 namespace llock {
 
 namespace {
-constexpr float kPi = 3.14159265358979f;
 
-float squircleR(float t, float n) {
-  float c = std::fabs(std::cos(t)), s = std::fabs(std::sin(t));
-  return std::pow(std::pow(c, n) + std::pow(s, n), -1.f / n);
+float sminPoly(float a, float b, float k) {
+  k = std::max(k, 1e-4f);
+  float h = std::clamp(0.5f + 0.5f * (b - a) / k, 0.f, 1.f);
+  return b * (1.f - h) + a * h - k * h * (1.f - h);
 }
-float polygonR(float t, int n, float round) {
-  float seg = 2.f * kPi / float(n);
-  float a = std::fmod(t + seg * 0.5f + 100.f * kPi * 2.f, seg) - seg * 0.5f;
-  float poly = std::cos(kPi / float(n)) / std::cos(a);
-  return poly + (1.f - poly) * round; // blend to circle for soft corners
+
+float sdRoundBox2D(float px, float py, float bx, float by, float r) {
+  float safeR = std::clamp(r, 0.f, std::min(bx, by));
+  float qx = std::fabs(px) - bx + safeR;
+  float qy = std::fabs(py) - by + safeR;
+  float out = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f));
+  float in = std::min(std::max(qx, qy), 0.f);
+  return out + in - safeR;
+}
+
+float sdRhombus2D(float px, float py, float bx, float by) {
+  px = std::fabs(px);
+  py = std::fabs(py);
+  float nd = (bx - 2.f * px) * bx - (by - 2.f * py) * by;
+  float h = std::clamp(nd / std::max(bx * bx + by * by, 1e-6f), -1.f, 1.f);
+  float dx = px - 0.5f * bx * (1.f - h);
+  float dy = py - 0.5f * by * (1.f + h);
+  float d = std::hypot(dx, dy);
+  float side = (px * by + py * bx - bx * by);
+  return side < 0.f ? -d : d;
 }
 } // namespace
 
-float shapeRadius(int shape, float t) {
-  switch (shape) {
-  case ShapeCircle: return 1.f;
-  case ShapeSquircle: return squircleR(t, 4.f) / 1.19f; // normalise corner reach
-  case ShapeBurst: return (0.86f + 0.14f * std::cos(12.f * t)) ;
-  case ShapeCookie: return (0.92f + 0.08f * std::cos(9.f * t));
-  case ShapeClover: return (0.74f + 0.26f * std::cos(4.f * t));
-  case ShapeFlower: return (0.78f + 0.22f * std::cos(8.f * t));
-  case ShapePentagon: return polygonR(t + kPi * 0.5f, 5, 0.45f) / 1.0f * 0.95f;
-  case ShapeTiltedSquare: return squircleR(t - 0.45f, 3.2f) / 1.22f;
-  }
-  return 1.f;
+int passwordShapeForIndex(int index) {
+  return ((index % kPasswordExpressiveShapeCount) + kPasswordExpressiveShapeCount) %
+         kPasswordExpressiveShapeCount;
 }
 
-int popShapeForIndex(int i) {
-  static constexpr int seq[] = {ShapeBurst, ShapeClover, ShapeFlower, ShapeCookie, ShapePentagon};
-  return seq[((i % 5) + 5) % 5];
+float shapeSignedDistanceMorph(int shapeId, float px, float py, float halfSize, float morph,
+                               float rotationRad) {
+  if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(halfSize) || halfSize <= 1e-4f)
+    return 1.f;
+  const float safeMorph = std::isfinite(morph) ? std::clamp(morph, 0.f, 1.f) : 0.f;
+  const float rot = std::isfinite(rotationRad) ? rotationRad : 0.f;
+  const float c = std::cos(rot);
+  const float s = std::sin(rot);
+  const float rx = c * px + s * py;
+  const float ry = -s * px + c * py;
+  const float x = rx / halfSize;
+  const float y = ry / halfSize;
+  float d = 1.f;
+
+  switch (shapeId) {
+  case PwSquircle: {
+    // Soft rounded square (squircle-like superellipse).
+    d = sdRoundBox2D(x, y, 0.98f, 0.98f, 0.64f);
+    break;
+  }
+  case PwClover4Leaf: {
+    // Soft four-leaf clover with connected center.
+    constexpr float o = 0.36f;
+    constexpr float r = 0.48f;
+    float d0 = std::hypot(x - o, y - o) - r;
+    float d1 = std::hypot(x + o, y - o) - r;
+    float d2 = std::hypot(x - o, y + o) - r;
+    float d3 = std::hypot(x + o, y + o) - r;
+    d = sminPoly(sminPoly(d0, d1, 0.24f), sminPoly(d2, d3, 0.24f), 0.24f);
+    break;
+  }
+  case PwRoundedDiamond: {
+    d = sdRhombus2D(x, y, 0.68f, 0.82f) - 0.18f;
+    break;
+  }
+  case PwSoftPill: {
+    // Upright soft pill / arch.
+    d = sdRoundBox2D(x, y, 0.62f, 0.95f, 0.62f);
+    break;
+  }
+  case PwSimpleDot:
+  default: {
+    d = std::hypot(x, y) - 1.0f;
+    break;
+  }
+  }
+
+  const float dCircle = std::hypot(x, y) - 1.0f;
+  d = d + (dCircle - d) * safeMorph;
+  float res = d * halfSize;
+  return std::isfinite(res) ? res : halfSize;
 }
-int settleShapeForIndex(int i) {
-  static constexpr int seq[] = {ShapeCircle, ShapeSquircle, ShapeTiltedSquare, ShapeCircle};
-  return seq[((i % 4) + 4) % 4];
+
+float shapeSignedDistance(int shapeId, float px, float py, float halfSize) {
+  return shapeSignedDistanceMorph(shapeId, px, py, halfSize, 0.f, 0.f);
 }
 
 } // namespace llock

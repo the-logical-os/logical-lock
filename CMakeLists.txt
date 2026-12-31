@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(logical-lock VERSION 1.0.0 LANGUAGES C CXX)
+project(logical-lock VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,8 @@ include(CTest)
 
 option(LOGICAL_LOCK_DEV_STUB_PAM
        "INSECURE: replace PAM with a hard-coded test password (development only)" OFF)
+option(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN
+       "Build native logical-settings advanced clock preset picker plugin" ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
@@ -32,6 +34,17 @@ else()
     if(NOT PAM_INCLUDE_DIR OR NOT PAM_LIBRARY)
         message(FATAL_ERROR "libpam headers not found. Install pam-devel (Fedora) "
                             "or configure with -DLOGICAL_LOCK_DEV_STUB_PAM=ON for UI development only.")
+    endif()
+endif()
+
+option(LOGICAL_USE_INSTALLED_DEPS "Prefer installed logical-* packages over sibling source trees" OFF)
+if(NOT TARGET logical-toolkit::core)
+    if(NOT LOGICAL_USE_INSTALLED_DEPS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../logical-toolkit/CMakeLists.txt")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../logical-toolkit"
+                         "${CMAKE_CURRENT_BINARY_DIR}/_deps/logical-toolkit"
+                         EXCLUDE_FROM_ALL)
+    else()
+        find_package(logical-toolkit 3 CONFIG REQUIRED)
     endif()
 endif()
 
@@ -61,21 +74,71 @@ add_custom_command(
     DEPENDS "${LOCK_XML}"
     COMMENT "Generating ext-session-lock-v1 bindings")
 
+set(SCREENCOPY_XML "${LOGICAL_TOOLKIT_PROTOCOLS_DIR}/wlr-screencopy-unstable-v1.xml")
+if(NOT EXISTS "${SCREENCOPY_XML}")
+    set(SCREENCOPY_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-screencopy-unstable-v1.xml")
+endif()
+if(NOT EXISTS "${SCREENCOPY_XML}")
+    message(FATAL_ERROR "wlr-screencopy-unstable-v1.xml missing")
+endif()
+add_custom_command(
+    OUTPUT "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
+           "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${SCREENCOPY_XML}" "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${SCREENCOPY_XML}" "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+    DEPENDS "${SCREENCOPY_XML}"
+    COMMENT "Generating wlr-screencopy-unstable-v1 bindings")
+
+set(OPTIONAL_PROTO_SOURCES "")
+set(HAS_FRACTIONAL_SCALE OFF)
+set(VIEWPORTER_XML "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml")
+set(FRAC_XML "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml")
+if(EXISTS "${VIEWPORTER_XML}" AND EXISTS "${FRAC_XML}")
+    add_custom_command(
+        OUTPUT "${GEN_DIR}/viewporter-client-protocol.h"
+               "${GEN_DIR}/viewporter-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${VIEWPORTER_XML}" "${GEN_DIR}/viewporter-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${VIEWPORTER_XML}" "${GEN_DIR}/viewporter-protocol.c"
+        DEPENDS "${VIEWPORTER_XML}"
+        COMMENT "Generating viewporter bindings")
+    add_custom_command(
+        OUTPUT "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+               "${GEN_DIR}/fractional-scale-v1-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${FRAC_XML}" "${GEN_DIR}/fractional-scale-v1-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${FRAC_XML}" "${GEN_DIR}/fractional-scale-v1-protocol.c"
+        DEPENDS "${FRAC_XML}"
+        COMMENT "Generating fractional-scale-v1 bindings")
+    list(APPEND OPTIONAL_PROTO_SOURCES
+        "${GEN_DIR}/viewporter-protocol.c"
+        "${GEN_DIR}/viewporter-client-protocol.h"
+        "${GEN_DIR}/fractional-scale-v1-protocol.c"
+        "${GEN_DIR}/fractional-scale-v1-client-protocol.h")
+    set(HAS_FRACTIONAL_SCALE ON)
+    message(STATUS "fractional-scale-v1 + viewporter: enabled")
+else()
+    message(STATUS "fractional-scale-v1 + viewporter: unavailable, using integer wl_output scale")
+endif()
+
 set(WARN -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
 # Pure logic (no Wayland / GL): config, palette, springs, scene state machine, shapes.
 add_library(logical_lock_core STATIC
+    src/clock_presets.cpp
     src/config.cpp
     src/scene.cpp
     src/shapes.cpp
     src/layout.cpp
     src/notifications.cpp)
+set_target_properties(logical_lock_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(logical_lock_core PUBLIC src)
 target_compile_options(logical_lock_core PRIVATE ${WARN})
 
 add_executable(logical-lock
     "${GEN_DIR}/ext-session-lock-v1-protocol.c"
     "${GEN_DIR}/ext-session-lock-v1-client-protocol.h"
+    "${GEN_DIR}/wlr-screencopy-unstable-v1-protocol.c"
+    "${GEN_DIR}/wlr-screencopy-unstable-v1-client-protocol.h"
+    ${OPTIONAL_PROTO_SOURCES}
     src/gl_util.cpp
     src/text_raster.cpp
     src/icon_raster.cpp
@@ -85,6 +148,9 @@ add_executable(logical-lock
     src/main.cpp)
 target_include_directories(logical-lock PRIVATE src "${GEN_DIR}")
 target_compile_options(logical-lock PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${WARN}>)
+if(HAS_FRACTIONAL_SCALE)
+    target_compile_definitions(logical-lock PRIVATE HAVE_FRACTIONAL_SCALE=1)
+endif()
 target_link_libraries(logical-lock PRIVATE
     logical_lock_core
     PkgConfig::WAYLAND_CLIENT PkgConfig::WAYLAND_CURSOR PkgConfig::WAYLAND_EGL
@@ -105,9 +171,69 @@ install(FILES data/40-logical-lock.json
 install(FILES data/pam.d/logical-lock
         DESTINATION /etc/pam.d)
 
+if(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN)
+    set(LSET_PLUGIN_INCLUDE "")
+    if(NOT LOGICAL_USE_INSTALLED_DEPS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../logical-settings/include/logical-settings/PluginAPI.hpp")
+        set(LSET_PLUGIN_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../logical-settings/include")
+    else()
+        find_package(logical-settings CONFIG REQUIRED)
+    endif()
+    add_library(logical-lock-clock-picker SHARED src/settings_clock_picker.cpp)
+    set_target_properties(logical-lock-clock-picker PROPERTIES PREFIX "")
+    target_include_directories(logical-lock-clock-picker PRIVATE src ${LSET_PLUGIN_INCLUDE})
+    target_compile_options(logical-lock-clock-picker PRIVATE ${WARN})
+    target_link_libraries(logical-lock-clock-picker PRIVATE
+        logical_lock_core
+        logical-toolkit::ui
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO)
+    if(NOT LSET_PLUGIN_INCLUDE AND TARGET logical-settings::plugin-api)
+        target_link_libraries(logical-lock-clock-picker PRIVATE logical-settings::plugin-api)
+    endif()
+    install(TARGETS logical-lock-clock-picker
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}/logical-settings/plugins")
+endif()
+
 if(BUILD_TESTING)
     add_executable(test_core tests/test_core.cpp)
     target_compile_options(test_core PRIVATE ${WARN})
     target_link_libraries(test_core PRIVATE logical_lock_core)
     add_test(NAME test_core COMMAND test_core)
+
+    add_executable(test_render_snapshot
+        tests/test_render_snapshot.cpp
+        src/gl_util.cpp
+        src/text_raster.cpp
+        src/icon_raster.cpp
+        src/renderer.cpp)
+    target_include_directories(test_render_snapshot PRIVATE src)
+    target_compile_definitions(test_render_snapshot PRIVATE
+        LOGICAL_LOCK_SNAPSHOT_DIR="${CMAKE_CURRENT_BINARY_DIR}/snapshots")
+    target_compile_options(test_render_snapshot PRIVATE ${WARN})
+    target_link_libraries(test_render_snapshot PRIVATE
+        logical_lock_core
+        PkgConfig::WAYLAND_EGL
+        PkgConfig::EGL
+        PkgConfig::GLES
+        PkgConfig::CAIRO
+        PkgConfig::PANGOCAIRO
+        PkgConfig::GDK_PIXBUF
+        PkgConfig::LIBRSVG)
+    add_test(NAME test_render_snapshot COMMAND test_render_snapshot)
+
+    if(LOGICAL_LOCK_BUILD_SETTINGS_PLUGIN)
+        add_executable(test_clock_picker tests/test_clock_picker.cpp)
+        target_include_directories(test_clock_picker PRIVATE src ${LSET_PLUGIN_INCLUDE})
+        target_compile_options(test_clock_picker PRIVATE ${WARN})
+        target_link_libraries(test_clock_picker PRIVATE
+            logical-toolkit::ui
+            PkgConfig::CAIRO
+            ${CMAKE_DL_LIBS})
+        if(NOT LSET_PLUGIN_INCLUDE AND TARGET logical-settings::plugin-api)
+            target_link_libraries(test_clock_picker PRIVATE logical-settings::plugin-api)
+        endif()
+        add_dependencies(test_clock_picker logical-lock-clock-picker)
+        add_test(NAME test_clock_picker
+                 COMMAND test_clock_picker "$<TARGET_FILE:logical-lock-clock-picker>")
+    endif()
 endif()
